@@ -624,6 +624,95 @@ local function createTab(name, order)
 end
 
 ----------------------------------------------------------------
+-- Универсальный разбор персонажа (R6 / R15 / реалистичные и кастомные модели)
+-- Ищет Humanoid, корень и голову по любым именам, а если головы нет - берёт верх модели.
+----------------------------------------------------------------
+local rigCache = setmetatable({}, { __mode = "k" })
+
+local function validPart(part)
+	return part and not part:FindFirstAncestorOfClass("Accessory") and not part:FindFirstAncestorOfClass("Tool")
+end
+
+local function findByName(char, pattern)
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and d.Name:lower():find(pattern) and validPart(d) then
+			return d
+		end
+	end
+end
+
+local ROOT_PATTERNS = { "torso", "chest", "spine", "pelvis", "hips", "body" }
+
+local function getRig(char)
+	local rig = rigCache[char]
+	if not rig then
+		rig = {}
+		rigCache[char] = rig
+	end
+
+	if not (rig.hum and rig.hum.Parent) then
+		rig.hum = char:FindFirstChildOfClass("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
+	end
+	local hum = rig.hum
+
+	if not (rig.root and rig.root:IsDescendantOf(char)) then
+		local root = char:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart) or char.PrimaryPart
+		if not root then
+			for _, pat in ipairs(ROOT_PATTERNS) do
+				root = findByName(char, pat)
+				if root then break end
+			end
+		end
+		rig.root = root or char:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	if not (rig.head and rig.head:IsDescendantOf(char)) then
+		local now = os.clock()
+		if now - (rig.headTry or 0) > 1 then -- поиск раз в секунду, а не каждый кадр
+			rig.headTry = now
+			rig.head = char:FindFirstChild("Head") or findByName(char, "head")
+		end
+	end
+
+	rig.standard = char:FindFirstChild("HumanoidRootPart") ~= nil and hum ~= nil
+	return rig
+end
+
+-- Здоровье: Humanoid, а если его нет - атрибут/значение Health
+local function getHealth(char, rig)
+	local hum = rig.hum
+	if hum then return hum.Health, hum.MaxHealth end
+
+	local h = char:GetAttribute("Health") or char:GetAttribute("health")
+	local hv = char:FindFirstChild("Health")
+	if hv and (hv:IsA("NumberValue") or hv:IsA("IntValue")) then h = hv.Value end
+	if type(h) == "number" then
+		local m = char:GetAttribute("MaxHealth") or 100
+		return h, type(m) == "number" and m or 100
+	end
+	return 100, 100
+end
+
+-- Точка прицеливания: голова или тело. Нет головы -> верх габаритов модели.
+local function getAimPosition(char, rig, wantHead)
+	local model = char:IsA("Model")
+	if wantHead then
+		if rig.head then return rig.head.Position end
+		if model then
+			local cf, size = char:GetBoundingBox()
+			return cf.Position + Vector3.new(0, size.Y * 0.38, 0)
+		end
+	else
+		if rig.standard and rig.root then return rig.root.Position end
+		if model then
+			local cf = char:GetBoundingBox()
+			return cf.Position
+		end
+	end
+	return rig.root and rig.root.Position
+end
+
+----------------------------------------------------------------
 -- Аим: ЕДИНСТВЕННЫЙ круг в центре + наведение по ПКМ
 ----------------------------------------------------------------
 local Aim = {
@@ -672,24 +761,25 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 -- Лежит ли игрок (нокаут/ползёт). Разные игры делают это по-разному, поэтому проверяем несколько признаков.
 local DOWNED_FLAGS = { "Downed", "Knocked", "KnockedOut", "KO", "Ragdoll", "Incapacitated", "Crawling", "Dead" }
 
-local function isDowned(char, hum, root)
-	if hum.Health <= Aim.downedHP then return true end
+local function isDowned(char, hum, root, health)
+	if health <= Aim.downedHP then return true end
 
 	for _, n in ipairs(DOWNED_FLAGS) do
-		if char:GetAttribute(n) == true or hum:GetAttribute(n) == true then return true end
+		if char:GetAttribute(n) == true or (hum and hum:GetAttribute(n) == true) then return true end
 		local v = char:FindFirstChild(n)
 		if v and v:IsA("BoolValue") and v.Value then return true end
 	end
 
-	if hum.PlatformStand then return true end
-	local st = hum:GetState()
-	if st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll
-		or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.GettingUp then
-		return true
+	if hum then
+		if hum.PlatformStand then return true end
+		local st = hum:GetState()
+		if st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll
+			or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.GettingUp then
+			return true
+		end
+		-- тело горизонтально (только для стандартного корня, у кастомных моделей ось может быть любой)
+		if char:FindFirstChild("HumanoidRootPart") and root.CFrame.UpVector.Y < 0.45 then return true end
 	end
-
-	-- тело горизонтально (лежит на земле)
-	if root.CFrame.UpVector.Y < 0.45 then return true end
 
 	return false
 end
@@ -700,35 +790,39 @@ local function getAimTarget(camera)
 	local camPos = camera.CFrame.Position
 	local myChar = player.Character
 	local maxD = Aim.maxDistance
+	local wantHead = Aim.part == "Head"
 
-	local bestPart, bestScore = nil, math.huge
+	local bestPos, bestScore = nil, math.huge
 
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player and not (Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
-			local char = plr.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local root = char and char:FindFirstChild("HumanoidRootPart")
-			local part = char and (char:FindFirstChild(Aim.part) or root)
+		local char = plr.Character
+		if plr ~= player and char and not (Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
+			local rig = getRig(char)
+			local root = rig.root
 
-			if hum and root and part and hum.Health > 0
-				and not (Aim.skipDowned and isDowned(char, hum, root)) then
-
-				local dist = (part.Position - camPos).Magnitude
-				if dist <= maxD then
-					local sp, onScreen = camera:WorldToViewportPoint(part.Position)
-					if onScreen then
-						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-						if d <= Aim.fov then
-							local ok = true
-							if Aim.wallCheck then
-								rayParams.FilterDescendantsInstances = { myChar, char }
-								ok = workspace:Raycast(camPos, part.Position - camPos, rayParams) == nil
-							end
-							if ok then
-								local score = Aim.closestFirst and dist or d
-								if score < bestScore then
-									bestScore = score
-									bestPart = part
+			if root then
+				local health = getHealth(char, rig)
+				if health > 0 and not (Aim.skipDowned and isDowned(char, rig.hum, root, health)) then
+					local pos = getAimPosition(char, rig, wantHead)
+					if pos then
+						local dist = (pos - camPos).Magnitude
+						if dist <= maxD then
+							local sp, onScreen = camera:WorldToViewportPoint(pos)
+							if onScreen then
+								local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+								if d <= Aim.fov then
+									local ok = true
+									if Aim.wallCheck then
+										rayParams.FilterDescendantsInstances = { myChar, char }
+										ok = workspace:Raycast(camPos, pos - camPos, rayParams) == nil
+									end
+									if ok then
+										local score = Aim.closestFirst and dist or d
+										if score < bestScore then
+											bestScore = score
+											bestPos = pos
+										end
+									end
 								end
 							end
 						end
@@ -738,7 +832,7 @@ local function getAimTarget(camera)
 		end
 	end
 
-	return bestPart
+	return bestPos
 end
 
 local function updateAim(dt)
@@ -751,7 +845,7 @@ local function updateAim(dt)
 	if not target then return end
 
 	local cf = camera.CFrame
-	local goal = CFrame.lookAt(cf.Position, target.Position)
+	local goal = CFrame.lookAt(cf.Position, target)
 
 	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
 	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
@@ -919,18 +1013,12 @@ local function updateRadar()
 	local showDist = Radar.showDistance
 
 	for plr, data in pairs(arrows) do
-		local root = data.root
-		if not root then
-			local pchar = plr.Character
-			root = pchar and pchar:FindFirstChild("HumanoidRootPart")
-			data.root = root
-			data.hum = pchar and pchar:FindFirstChildOfClass("Humanoid")
-		end
-
+		local pchar = plr.Character
+		local rig = pchar and getRig(pchar)
+		local root = rig and rig.root
 		local visible = false
-		local hum = data.hum
 
-		if root and hum and hum.Health > 0 then
+		if root and getHealth(pchar, rig) > 0 then
 			local pos = root.Position
 			local dx, dy, dz = pos.X - ox, pos.Y - oy, pos.Z - oz
 			local sq = dx * dx + dy * dy + dz * dz
@@ -1151,9 +1239,11 @@ local function createESP(plr)
 	}
 	data.conns[1] = plr.CharacterAdded:Connect(function()
 		data.parts = {}
+		data.motors = nil
 	end)
 	data.conns[2] = plr.CharacterRemoving:Connect(function()
 		data.parts = {}
+		data.motors = nil
 	end)
 	espData[plr] = data
 end
@@ -1176,11 +1266,85 @@ local function getPart(data, char, name)
 	return p
 end
 
+local function getLine(d, i)
+	local line = d.lines[i]
+	if not line then
+		line = newLine(d.holder)
+		d.lines[i] = line
+	end
+	return line
+end
+
+-- Скелет для нестандартных моделей: берём суставы Motor6D (кости любого рига)
+local function buildMotors(char)
+	local list = {}
+	for _, m in ipairs(char:GetDescendants()) do
+		if #list >= 40 then break end
+		if m:IsA("Motor6D") then
+			local a, b = m.Part0, m.Part1
+			if a and b and a ~= b and a.Name ~= "HumanoidRootPart"
+				and validPart(a) and validPart(b)
+				and a:IsDescendantOf(char) and b:IsDescendantOf(char) then
+				list[#list + 1] = { a, b }
+			end
+		end
+	end
+	return list
+end
+
+local function drawSkeleton(d, char, camera, rig, thick)
+	local n = 0
+
+	local function seg(pa, pb)
+		if not (pa and pb) then return end
+		local a = camera:WorldToViewportPoint(pa.Position)
+		local b = camera:WorldToViewportPoint(pb.Position)
+		if a.Z > 0 and b.Z > 0 then
+			n += 1
+			setLine(getLine(d, n), a, b, thick, ESP.skelColor)
+		end
+	end
+
+	if ESP.skeleton then
+		local head = char:FindFirstChild("Head")
+		if head and char:FindFirstChild("UpperTorso") then
+			for _, bn in ipairs(BONES_R15) do
+				seg(getPart(d, char, bn[1]), getPart(d, char, bn[2]))
+			end
+		elseif head and char:FindFirstChild("Torso") then
+			for _, bn in ipairs(BONES_R6) do
+				seg(getPart(d, char, bn[1]), getPart(d, char, bn[2]))
+			end
+		else
+			local now = os.clock()
+			if not d.motors or (#d.motors == 0 and now - (d.motorTry or 0) > 2) then
+				d.motors = buildMotors(char)
+				d.motorTry = now
+			end
+			for _, m in ipairs(d.motors) do
+				if m[1].Parent and m[2].Parent then
+					seg(m[1], m[2])
+				end
+			end
+			if n == 0 then
+				seg(rig.head, rig.root)
+			end
+		end
+	end
+
+	for i = n + 1, #d.lines do
+		if d.lines[i].Visible then
+			d.lines[i].Visible = false
+		end
+	end
+end
+
 local function updateESP()
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 
-	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local myChar = player.Character
+	local myRoot = myChar and getRig(myChar).root
 	local origin = myRoot and myRoot.Position or camera.CFrame.Position
 	local thick = ESP.thickness
 
@@ -1189,82 +1353,75 @@ local function updateESP()
 		local char = plr.Character
 
 		if char and not (ESP.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
-			local hum = char:FindFirstChildOfClass("Humanoid")
-			local root = getPart(d, char, "HumanoidRootPart")
-			local head = getPart(d, char, "Head")
+			local rig = getRig(char)
+			local hum, root = rig.hum, rig.root
 
-			if hum and root and head and hum.Health > 0 then
+			if root then
+				local health, maxHealth = getHealth(char, rig)
 				local dist = (root.Position - origin).Magnitude
-				if dist <= ESP.maxDistance then
-					local drop = hum.RigType == Enum.HumanoidRigType.R6 and 3
-						or (hum.HipHeight + root.Size.Y / 2)
-					local top = camera:WorldToViewportPoint(head.Position + Vector3.new(0, head.Size.Y / 2 + 0.15, 0))
-					local bot = camera:WorldToViewportPoint(root.Position - Vector3.new(0, drop, 0))
 
-					if top.Z > 0 and bot.Z > 0 then
-						local h = bot.Y - top.Y
-						if h > 2 then
-							show = true
-							local w = h * 0.55
-							local cx = (top.X + bot.X) / 2
-							local x0, y0 = cx - w / 2, top.Y
+				if health > 0 and dist <= ESP.maxDistance then
+					local topPos, botPos
+					if rig.standard and rig.head then
+						local drop = hum.RigType == Enum.HumanoidRigType.R6 and 3
+							or (hum.HipHeight + root.Size.Y / 2)
+						topPos = rig.head.Position + Vector3.new(0, rig.head.Size.Y / 2 + 0.15, 0)
+						botPos = root.Position - Vector3.new(0, drop, 0)
+					elseif char:IsA("Model") then
+						-- реалистичные/кастомные модели: габариты всей модели
+						local cf, size = char:GetBoundingBox()
+						topPos = cf.Position + Vector3.new(0, size.Y / 2, 0)
+						botPos = cf.Position - Vector3.new(0, size.Y / 2, 0)
+					end
 
-							-- квадрат
-							d.box.Visible = ESP.box
-							if ESP.box then
-								d.box.Position = UDim2.fromOffset(x0, y0)
-								d.box.Size = UDim2.fromOffset(w, h)
-								d.boxStroke.Color = ESP.boxColor
-								d.boxStroke.Thickness = thick
-							end
+					if topPos then
+						local top = camera:WorldToViewportPoint(topPos)
+						local bot = camera:WorldToViewportPoint(botPos)
 
-							-- HP: полоса слева + число сверху
-							local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-							local hpColor = Color3.fromHSV(ratio * 0.33, 1, 1)
+						if top.Z > 0 and bot.Z > 0 then
+							local h = bot.Y - top.Y
+							if h > 2 then
+								show = true
+								local w = h * 0.55
+								local cx = (top.X + bot.X) / 2
+								local x0, y0 = cx - w / 2, top.Y
 
-							d.hpBg.Visible = ESP.healthBar
-							if ESP.healthBar then
-								d.hpBg.Position = UDim2.fromOffset(x0 - 7, y0)
-								d.hpBg.Size = UDim2.fromOffset(4, h)
-								d.hpFill.Size = UDim2.fromScale(1, ratio)
-								d.hpFill.BackgroundColor3 = hpColor
-							end
-
-							d.hpText.Visible = ESP.healthText
-							if ESP.healthText then
-								d.hpText.Position = UDim2.fromOffset(cx, y0 - 16)
-								d.hpText.Text = math.floor(hum.Health + 0.5) .. " HP"
-								d.hpText.TextColor3 = hpColor
-							end
-
-							-- дистанция: под квадратом
-							d.distText.Visible = ESP.distance
-							if ESP.distance then
-								d.distText.Position = UDim2.fromOffset(cx, y0 + h + 2)
-								d.distText.Text = math.floor(dist + 0.5) .. "m"
-							end
-
-							-- скелет
-							local bones = hum.RigType == Enum.HumanoidRigType.R6 and BONES_R6 or BONES_R15
-							for i = 1, MAX_BONES do
-								local line = d.lines[i]
-								local bone = ESP.skeleton and bones[i]
-								local drawn = false
-								if bone then
-									local pa = getPart(d, char, bone[1])
-									local pb = getPart(d, char, bone[2])
-									if pa and pb then
-										local a = camera:WorldToViewportPoint(pa.Position)
-										local b = camera:WorldToViewportPoint(pb.Position)
-										if a.Z > 0 and b.Z > 0 then
-											setLine(line, a, b, thick, ESP.skelColor)
-											drawn = true
-										end
-									end
+								-- квадрат
+								d.box.Visible = ESP.box
+								if ESP.box then
+									d.box.Position = UDim2.fromOffset(x0, y0)
+									d.box.Size = UDim2.fromOffset(w, h)
+									d.boxStroke.Color = ESP.boxColor
+									d.boxStroke.Thickness = thick
 								end
-								if not drawn and line.Visible then
-									line.Visible = false
+
+								-- HP: полоса слева + число сверху
+								local ratio = math.clamp(health / math.max(maxHealth, 1), 0, 1)
+								local hpColor = Color3.fromHSV(ratio * 0.33, 1, 1)
+
+								d.hpBg.Visible = ESP.healthBar
+								if ESP.healthBar then
+									d.hpBg.Position = UDim2.fromOffset(x0 - 7, y0)
+									d.hpBg.Size = UDim2.fromOffset(4, h)
+									d.hpFill.Size = UDim2.fromScale(1, ratio)
+									d.hpFill.BackgroundColor3 = hpColor
 								end
+
+								d.hpText.Visible = ESP.healthText
+								if ESP.healthText then
+									d.hpText.Position = UDim2.fromOffset(cx, y0 - 16)
+									d.hpText.Text = math.floor(health + 0.5) .. " HP"
+									d.hpText.TextColor3 = hpColor
+								end
+
+								-- дистанция: под квадратом
+								d.distText.Visible = ESP.distance
+								if ESP.distance then
+									d.distText.Position = UDim2.fromOffset(cx, y0 + h + 2)
+									d.distText.Text = math.floor(dist + 0.5) .. "m"
+								end
+
+								drawSkeleton(d, char, camera, rig, thick)
 							end
 						end
 					end
