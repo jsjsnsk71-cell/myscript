@@ -1,0 +1,893 @@
+-- ONYX UI | LocalScript (оптимизированная версия)
+-- Положи в StarterPlayer > StarterPlayerScripts
+-- Открыть/закрыть меню: RightShift или кнопка "O" слева
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("OnyxUI")
+if oldGui then
+	oldGui:Destroy() -- сработает его Destroying -> все старые подключения отключатся
+end
+
+----------------------------------------------------------------
+-- Очистка: все глобальные подключения собираем в одном месте
+----------------------------------------------------------------
+local connections = {}
+local cleanups = {}
+
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	connections[#connections + 1] = c
+	return c
+end
+
+local function onCleanup(fn)
+	cleanups[#cleanups + 1] = fn
+end
+
+----------------------------------------------------------------
+-- Утилиты
+----------------------------------------------------------------
+local C = {
+	bg = Color3.fromRGB(10, 10, 10),
+	panel = Color3.fromRGB(16, 16, 16),
+	element = Color3.fromRGB(26, 26, 26),
+	hover = Color3.fromRGB(38, 38, 38),
+	stroke = Color3.fromRGB(55, 55, 55),
+	white = Color3.fromRGB(255, 255, 255),
+	gray = Color3.fromRGB(140, 140, 140),
+	black = Color3.fromRGB(0, 0, 0),
+}
+
+local function tween(obj, time, props, style, dir)
+	local t = TweenService:Create(
+		obj,
+		TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+		props
+	)
+	t:Play()
+	return t
+end
+
+local function new(class, props, children)
+	local inst = Instance.new(class)
+	local parent = props.Parent
+	props.Parent = nil
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	if children then
+		for _, child in ipairs(children) do
+			child.Parent = inst
+		end
+	end
+	inst.Parent = parent -- Parent ставим последним: меньше лишних пересчётов
+	return inst
+end
+
+local function label(props)
+	props.BackgroundTransparency = 1
+	props.Font = props.Font or Enum.Font.GothamMedium
+	props.TextSize = props.TextSize or 14
+	props.TextColor3 = props.TextColor3 or C.white
+	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+	return new("TextLabel", props)
+end
+
+local function corner(r)
+	return new("UICorner", { CornerRadius = UDim.new(0, r) })
+end
+
+local function stroke(color, thickness, transparency)
+	return new("UIStroke", {
+		Color = color or C.stroke,
+		Thickness = thickness or 1,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+end
+
+local function hoverEffect(obj, normal, hovered)
+	obj.MouseEnter:Connect(function()
+		tween(obj, 0.15, { BackgroundColor3 = hovered })
+	end)
+	obj.MouseLeave:Connect(function()
+		tween(obj, 0.15, { BackgroundColor3 = normal })
+	end)
+end
+
+local function isPointer(input)
+	local t = input.UserInputType
+	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
+end
+
+local function isMove(input)
+	local t = input.UserInputType
+	return t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch
+end
+
+-- Одна общая система перетаскивания (слайдеры + окно) вместо отдельных подключений на каждый элемент
+local activeDrag -- функция(position) или nil
+
+connect(UserInputService.InputChanged, function(input)
+	if activeDrag and isMove(input) then
+		activeDrag(input.Position)
+	end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+	if activeDrag and isPointer(input) then
+		activeDrag = nil
+	end
+end)
+
+----------------------------------------------------------------
+-- ScreenGui + окно
+----------------------------------------------------------------
+local gui = new("ScreenGui", {
+	Name = "OnyxUI",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = playerGui,
+})
+
+gui.Destroying:Connect(function()
+	for _, c in ipairs(connections) do
+		c:Disconnect()
+	end
+	for _, fn in ipairs(cleanups) do
+		fn()
+	end
+end)
+
+local main = new("CanvasGroup", {
+	Name = "Main",
+	Size = UDim2.fromOffset(540, 350),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = C.bg,
+	BorderSizePixel = 0,
+	GroupTransparency = 1,
+	Visible = false,
+	Parent = gui,
+}, { corner(10), stroke(C.stroke, 1) })
+
+local scale = new("UIScale", { Scale = 0.85, Parent = main })
+
+----------------------------------------------------------------
+-- Шапка
+----------------------------------------------------------------
+local header = new("Frame", {
+	Name = "Header",
+	Size = UDim2.new(1, 0, 0, 48),
+	BackgroundTransparency = 1,
+	Parent = main,
+})
+
+label({
+	Name = "Title",
+	Text = "ONYX",
+	Font = Enum.Font.GothamBlack,
+	TextSize = 24,
+	Position = UDim2.fromOffset(18, 0),
+	Size = UDim2.new(0, 70, 1, 0),
+	Parent = header,
+})
+
+label({
+	Text = "v1.1",
+	TextSize = 12,
+	TextColor3 = C.gray,
+	Position = UDim2.fromOffset(92, 4),
+	Size = UDim2.new(0, 60, 1, 0),
+	Parent = header,
+})
+
+local closeBtn = new("TextButton", {
+	Text = "×",
+	Font = Enum.Font.GothamBold,
+	TextSize = 22,
+	TextColor3 = C.white,
+	BackgroundColor3 = C.element,
+	AutoButtonColor = false,
+	Size = UDim2.fromOffset(30, 30),
+	Position = UDim2.new(1, -42, 0.5, -15),
+	Parent = header,
+}, { corner(8) })
+hoverEffect(closeBtn, C.element, C.hover)
+
+-- Бегущая линия под шапкой: один зацикленный твин, играет только пока меню открыто
+local divider = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 1),
+	Position = UDim2.new(0, 0, 0, 48),
+	BackgroundColor3 = C.white,
+	BorderSizePixel = 0,
+	Parent = main,
+})
+local grad = new("UIGradient", {
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.5, 0.1),
+		NumberSequenceKeypoint.new(1, 1),
+	}),
+	Offset = Vector2.new(-1, 0),
+	Parent = divider,
+})
+local gradTween = TweenService:Create(
+	grad,
+	TweenInfo.new(2.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1),
+	{ Offset = Vector2.new(1, 0) }
+)
+
+----------------------------------------------------------------
+-- Сайдбар и контент
+----------------------------------------------------------------
+local sidebar = new("Frame", {
+	Name = "Sidebar",
+	Size = UDim2.new(0, 140, 1, -49),
+	Position = UDim2.fromOffset(0, 49),
+	BackgroundColor3 = C.panel,
+	BorderSizePixel = 0,
+	Parent = main,
+}, {
+	new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+	}),
+})
+
+local content = new("Frame", {
+	Name = "Content",
+	Size = UDim2.new(1, -140, 1, -49),
+	Position = UDim2.fromOffset(140, 49),
+	BackgroundTransparency = 1,
+	ClipsDescendants = true,
+	Parent = main,
+})
+
+----------------------------------------------------------------
+-- Компоненты
+----------------------------------------------------------------
+local function addToggle(parent, text, default, callback)
+	local state = default
+
+	local row = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.new(1, -6, 0, 40),
+		BackgroundColor3 = C.element,
+		Parent = parent,
+	}, { corner(8) })
+	hoverEffect(row, C.element, C.hover)
+
+	label({
+		Text = text,
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -80, 1, 0),
+		Parent = row,
+	})
+
+	local switch = new("Frame", {
+		Size = UDim2.fromOffset(40, 20),
+		Position = UDim2.new(1, -54, 0.5, -10),
+		BackgroundColor3 = C.bg,
+		Parent = row,
+	}, { corner(10), stroke(C.stroke, 1) })
+
+	local knob = new("Frame", {
+		Size = UDim2.fromOffset(14, 14),
+		Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = C.gray,
+		Parent = switch,
+	}, { corner(7) })
+
+	local function render(animated)
+		local switchColor = state and C.white or C.bg
+		local knobColor = state and C.black or C.gray
+		local knobPos = UDim2.fromOffset(state and 23 or 3, 3)
+
+		if animated then
+			tween(switch, 0.25, { BackgroundColor3 = switchColor })
+			tween(knob, 0.25, { Position = knobPos, BackgroundColor3 = knobColor }, Enum.EasingStyle.Back)
+		else
+			switch.BackgroundColor3 = switchColor
+			knob.BackgroundColor3 = knobColor
+			knob.Position = knobPos
+		end
+	end
+	render(false)
+
+	row.MouseButton1Click:Connect(function()
+		state = not state
+		render(true)
+		callback(state)
+	end)
+end
+
+local function addSlider(parent, text, min, max, default, callback)
+	local row = new("Frame", {
+		Size = UDim2.new(1, -6, 0, 56),
+		BackgroundColor3 = C.element,
+		Parent = parent,
+	}, { corner(8) })
+
+	label({
+		Text = text,
+		Position = UDim2.fromOffset(14, 6),
+		Size = UDim2.new(1, -80, 0, 20),
+		Parent = row,
+	})
+
+	local valueLabel = label({
+		Text = tostring(default),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = C.gray,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Position = UDim2.new(1, -64, 0, 6),
+		Size = UDim2.fromOffset(50, 20),
+		Parent = row,
+	})
+
+	local hit = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 14, 0, 30),
+		Size = UDim2.new(1, -28, 0, 18),
+		Parent = row,
+	})
+
+	local track = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 6),
+		Position = UDim2.new(0, 0, 0.5, -3),
+		BackgroundColor3 = C.bg,
+		Parent = hit,
+	}, { corner(3) })
+
+	local fill = new("Frame", {
+		Size = UDim2.fromScale((default - min) / (max - min), 1),
+		BackgroundColor3 = C.white,
+		Parent = track,
+	}, { corner(3) })
+
+	local lastValue = default
+
+	local function update(pos)
+		local rel = math.clamp((pos.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+		fill.Size = UDim2.fromScale(rel, 1) -- напрямую, без твина на каждое движение мыши
+
+		local value = math.floor(min + (max - min) * rel + 0.5)
+		if value ~= lastValue then -- колбэк и текст только при реальном изменении
+			lastValue = value
+			valueLabel.Text = tostring(value)
+			callback(value)
+		end
+	end
+
+	hit.InputBegan:Connect(function(input)
+		if isPointer(input) then
+			activeDrag = update
+			update(input.Position)
+		end
+	end)
+end
+
+local function addButton(parent, text, callback)
+	local btn = new("TextButton", {
+		Text = text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextColor3 = C.black,
+		AutoButtonColor = false,
+		Size = UDim2.new(1, -6, 0, 40),
+		BackgroundColor3 = C.white,
+		Parent = parent,
+	}, { corner(8) })
+
+	local normal, hovered = C.white, Color3.fromRGB(215, 215, 215)
+	hoverEffect(btn, normal, hovered)
+
+	btn.MouseButton1Down:Connect(function()
+		tween(btn, 0.08, { Size = UDim2.new(1, -14, 0, 36) })
+	end)
+	btn.MouseButton1Up:Connect(function()
+		tween(btn, 0.2, { Size = UDim2.new(1, -6, 0, 40) }, Enum.EasingStyle.Back)
+	end)
+	btn.MouseButton1Click:Connect(callback)
+end
+
+local function addLabel(parent, text)
+	label({
+		Text = text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = C.gray,
+		Size = UDim2.new(1, -6, 0, 18),
+		Parent = parent,
+	})
+end
+
+----------------------------------------------------------------
+-- Вкладки
+----------------------------------------------------------------
+local pages = {}
+local tabButtons = {}
+local currentTab
+
+local function createPage(name)
+	local page = new("ScrollingFrame", {
+		Name = name,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.gray,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(),
+		Visible = false,
+		Parent = content,
+	}, {
+		new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }),
+		new("UIPadding", {
+			PaddingTop = UDim.new(0, 14),
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 14),
+		}),
+	})
+	pages[name] = page
+	return page
+end
+
+local function selectTab(name)
+	if currentTab == name then return end
+	local previous = currentTab
+	currentTab = name
+
+	-- трогаем только предыдущую и новую вкладки, а не все подряд
+	local prevData = previous and tabButtons[previous]
+	if prevData then
+		tween(prevData.button, 0.25, { BackgroundColor3 = C.panel, TextColor3 = C.gray })
+		tween(prevData.bar, 0.25, { Size = UDim2.fromOffset(3, 0) }, Enum.EasingStyle.Back)
+		pages[previous].Visible = false
+	end
+
+	local data = tabButtons[name]
+	tween(data.button, 0.25, { BackgroundColor3 = C.element, TextColor3 = C.white })
+	tween(data.bar, 0.25, { Size = UDim2.fromOffset(3, 18) }, Enum.EasingStyle.Back)
+
+	local page = pages[name]
+	page.Position = UDim2.fromOffset(0, 16)
+	page.Visible = true
+	tween(page, 0.35, { Position = UDim2.fromOffset(0, 0) })
+end
+
+local function createTab(name, order)
+	local btn = new("TextButton", {
+		Text = "   " .. name,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextColor3 = C.gray,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+		BackgroundColor3 = C.panel,
+		Size = UDim2.new(1, 0, 0, 36),
+		LayoutOrder = order,
+		Parent = sidebar,
+	}, { corner(8) })
+
+	local bar = new("Frame", {
+		Size = UDim2.fromOffset(3, 0),
+		Position = UDim2.new(0, 2, 0.5, 0),
+		AnchorPoint = Vector2.new(0, 0.5),
+		BackgroundColor3 = C.white,
+		BorderSizePixel = 0,
+		Parent = btn,
+	}, { corner(2) })
+
+	btn.MouseEnter:Connect(function()
+		if currentTab ~= name then
+			tween(btn, 0.15, { BackgroundColor3 = C.element })
+		end
+	end)
+	btn.MouseLeave:Connect(function()
+		if currentTab ~= name then
+			tween(btn, 0.15, { BackgroundColor3 = C.panel })
+		end
+	end)
+	btn.MouseButton1Click:Connect(function()
+		selectTab(name)
+	end)
+
+	tabButtons[name] = { button = btn, bar = bar }
+	return createPage(name)
+end
+
+----------------------------------------------------------------
+-- Стрелки на игроков (прозрачный круг в центре экрана)
+----------------------------------------------------------------
+local Radar = {
+	enabled = false,
+	radius = 120,
+	maxDistance = 1000,
+	showDistance = true,
+}
+
+local RADAR_STEP = "OnyxRadar"
+local LABEL_OFFSET = 26 -- насколько подпись дистанции смещена внутрь круга
+
+local ringStroke = stroke(C.white, 1.5, 1)
+local centerDot = new("Frame", {
+	Size = UDim2.fromOffset(4, 4),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = C.white,
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }) })
+
+local radarFrame = new("Frame", {
+	Name = "Radar",
+	Size = UDim2.fromOffset(Radar.radius * 2, Radar.radius * 2),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = C.black,
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 0, -- под меню
+	Parent = gui,
+}, {
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
+	ringStroke,
+	centerDot,
+})
+local radarScale = new("UIScale", { Scale = 0.7, Parent = radarFrame })
+
+-- [Player] = { holder, arrow, dist, root, hum, кэш последних значений... }
+local arrows = {}
+
+local function createArrow(plr)
+	if plr == player or arrows[plr] then return end
+
+	local holder = new("Frame", {
+		Name = plr.Name,
+		Size = UDim2.fromOffset(30, 30),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = radarFrame,
+	})
+
+	local arrow = label({
+		Name = "Arrow",
+		Text = "▲",
+		Font = Enum.Font.SourceSansBold,
+		TextSize = 22,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(26, 26),
+		Parent = holder,
+	})
+
+	local dist = label({
+		Name = "Dist",
+		Text = "",
+		TextSize = 11,
+		TextColor3 = C.gray,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(46, 12),
+		Visible = Radar.showDistance,
+		Parent = holder,
+	})
+
+	local data = { holder = holder, arrow = arrow, dist = dist, visible = false, conns = {} }
+
+	-- корень и хуманоид кэшируем и сбрасываем только при смене персонажа
+	local function resetCharacter()
+		data.root = nil
+		data.hum = nil
+	end
+	data.conns[1] = plr.CharacterAdded:Connect(resetCharacter)
+	data.conns[2] = plr.CharacterRemoving:Connect(resetCharacter)
+
+	arrows[plr] = data
+end
+
+local function removeArrow(plr)
+	local data = arrows[plr]
+	if not data then return end
+	for _, c in ipairs(data.conns) do
+		c:Disconnect()
+	end
+	data.holder:Destroy()
+	arrows[plr] = nil
+end
+
+local function updateRadar()
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	-- Горизонтальное "вперёд" камеры считаем один раз за кадр
+	local cf = camera.CFrame
+	local look = cf.LookVector
+	local fx, fz = look.X, look.Z
+	local mag = math.sqrt(fx * fx + fz * fz)
+	if mag < 1e-3 then -- камера смотрит строго вниз/вверх
+		local up = cf.UpVector
+		fx, fz = up.X, up.Z
+		mag = math.sqrt(fx * fx + fz * fz)
+	end
+	fx, fz = fx / mag, fz / mag
+
+	local char = player.Character
+	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+	local origin = myRoot and myRoot.Position or cf.Position
+	local ox, oy, oz = origin.X, origin.Y, origin.Z
+
+	local R = Radar.radius
+	local maxD = Radar.maxDistance
+	local maxSq = maxD * maxD
+	local showDist = Radar.showDistance
+
+	for plr, data in pairs(arrows) do
+		local root = data.root
+		if not root then
+			local pchar = plr.Character
+			root = pchar and pchar:FindFirstChild("HumanoidRootPart")
+			data.root = root
+			data.hum = pchar and pchar:FindFirstChildOfClass("Humanoid")
+		end
+
+		local visible = false
+		local hum = data.hum
+
+		if root and hum and hum.Health > 0 then
+			local pos = root.Position
+			local dx, dy, dz = pos.X - ox, pos.Y - oy, pos.Z - oz
+			local sq = dx * dx + dy * dy + dz * dz -- сравниваем квадраты: без sqrt для дальних
+
+			if sq <= maxSq then
+				local right = dz * fx - dx * fz
+				local forward = dx * fx + dz * fz
+				local hmag = math.sqrt(right * right + forward * forward)
+
+				if hmag > 0.01 then
+					visible = true
+					local ux, uy = right / hmag, -forward / hmag -- направление на экране (вперёд = вверх)
+
+					-- Пишем свойства только если значение реально изменилось
+					local px, py = math.floor(ux * R + 0.5), math.floor(uy * R + 0.5)
+					if px ~= data.x or py ~= data.y then
+						data.x, data.y = px, py
+						data.holder.Position = UDim2.new(0.5, px, 0.5, py)
+						data.dist.Position = UDim2.new(
+							0.5, math.floor(-ux * LABEL_OFFSET + 0.5),
+							0.5, math.floor(-uy * LABEL_OFFSET + 0.5)
+						)
+					end
+
+					local rot = math.floor(math.deg(math.atan2(ux, -uy)) + 0.5)
+					if rot ~= data.rot then
+						data.rot = rot
+						data.arrow.Rotation = rot
+					end
+
+					local dist = math.sqrt(sq)
+					local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02 -- шаг 0.02, максимум 0.6
+					if alpha ~= data.alpha then
+						data.alpha = alpha
+						data.arrow.TextTransparency = alpha
+						data.dist.TextTransparency = alpha
+					end
+
+					if showDist then
+						local d = math.floor(dist + 0.5)
+						if d ~= data.d then
+							data.d = d
+							data.dist.Text = d .. "m"
+						end
+					end
+				end
+			end
+		end
+
+		if visible ~= data.visible then
+			data.visible = visible
+			data.holder.Visible = visible
+		end
+	end
+end
+
+local radarToken = 0
+
+function Radar.set(state)
+	if Radar.enabled == state then return end
+	Radar.enabled = state
+	radarToken = radarToken + 1
+	local token = radarToken
+
+	if state then
+		for _, data in pairs(arrows) do
+			data.alpha = nil -- после fade-out прозрачность надо выставить заново
+		end
+		radarFrame.Visible = true
+		radarScale.Scale = 0.7
+		tween(radarScale, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
+		tween(radarFrame, 0.4, { BackgroundTransparency = 0.85 })
+		tween(ringStroke, 0.4, { Transparency = 0.45 })
+		tween(centerDot, 0.4, { BackgroundTransparency = 0.2 })
+		-- сразу после камеры, чтобы стрелки не отставали на кадр
+		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Camera.Value + 1, updateRadar)
+	else
+		RunService:UnbindFromRenderStep(RADAR_STEP) -- пока выключено, ничего не считается
+		tween(radarScale, 0.35, { Scale = 0.7 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		tween(radarFrame, 0.3, { BackgroundTransparency = 1 })
+		tween(ringStroke, 0.3, { Transparency = 1 })
+		tween(centerDot, 0.3, { BackgroundTransparency = 1 })
+		for _, data in pairs(arrows) do
+			tween(data.arrow, 0.3, { TextTransparency = 1 })
+			tween(data.dist, 0.3, { TextTransparency = 1 })
+		end
+		task.delay(0.4, function()
+			if radarToken == token then
+				radarFrame.Visible = false
+			end
+		end)
+	end
+end
+
+function Radar.setRadius(r)
+	Radar.radius = r
+	radarFrame.Size = UDim2.fromOffset(r * 2, r * 2)
+end
+
+function Radar.setShowDistance(v)
+	Radar.showDistance = v
+	for _, data in pairs(arrows) do
+		data.dist.Visible = v
+	end
+end
+
+connect(Players.PlayerAdded, createArrow)
+connect(Players.PlayerRemoving, removeArrow)
+for _, plr in ipairs(Players:GetPlayers()) do
+	createArrow(plr)
+end
+
+onCleanup(function()
+	pcall(function()
+		RunService:UnbindFromRenderStep(RADAR_STEP)
+	end)
+	for _, data in pairs(arrows) do
+		for _, c in ipairs(data.conns) do
+			c:Disconnect()
+		end
+	end
+end)
+
+----------------------------------------------------------------
+-- Содержимое вкладок (меняй под себя)
+----------------------------------------------------------------
+local mainPage = createTab("Main", 1)
+addLabel(mainPage, "GENERAL")
+addToggle(mainPage, "Enable Feature", false, function(v) print("Enable Feature:", v) end)
+addToggle(mainPage, "Auto Mode", true, function(v) print("Auto Mode:", v) end)
+addSlider(mainPage, "Speed", 0, 100, 50, function(v) print("Speed:", v) end)
+addButton(mainPage, "Run Action", function() print("Action!") end)
+
+local visualPage = createTab("Visual", 2)
+addLabel(visualPage, "PLAYER ARROWS")
+addToggle(visualPage, "Player Arrows", false, Radar.set)
+addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
+addSlider(visualPage, "Circle Size", 60, 250, Radar.radius, Radar.setRadius)
+addSlider(visualPage, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
+
+local settingsPage = createTab("Settings", 3)
+addLabel(settingsPage, "SETTINGS")
+addToggle(settingsPage, "Notifications", true, function(v) print("Notifications:", v) end)
+addButton(settingsPage, "Destroy UI", function() gui:Destroy() end)
+
+----------------------------------------------------------------
+-- Открытие / закрытие
+----------------------------------------------------------------
+local opened = false
+local busy = false
+
+local function setOpen(state)
+	if busy or opened == state then return end
+	busy = true
+	opened = state
+
+	if state then
+		main.Visible = true
+		scale.Scale = 0.85
+		main.GroupTransparency = 1
+		gradTween:Play()
+		tween(scale, 0.45, { Scale = 1 }, Enum.EasingStyle.Back)
+		tween(main, 0.3, { GroupTransparency = 0 })
+		task.delay(0.45, function()
+			busy = false
+		end)
+	else
+		tween(scale, 0.3, { Scale = 0.88 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		tween(main, 0.3, { GroupTransparency = 1 })
+		task.delay(0.3, function()
+			main.Visible = false
+			gradTween:Pause() -- скрытое меню не тратит ресурсы на анимацию
+			busy = false
+		end)
+	end
+end
+
+closeBtn.MouseButton1Click:Connect(function()
+	setOpen(false)
+end)
+
+connect(UserInputService.InputBegan, function(input, processed)
+	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+		setOpen(not opened)
+	end
+end)
+
+-- Плавающая кнопка "O" (для телефона и на всякий случай)
+local fab = new("TextButton", {
+	Text = "O",
+	Font = Enum.Font.GothamBlack,
+	TextSize = 20,
+	TextColor3 = C.white,
+	AutoButtonColor = false,
+	BackgroundColor3 = C.bg,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Size = UDim2.fromOffset(44, 44),
+	Position = UDim2.new(0, 36, 0.5, 0),
+	Parent = gui,
+}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }), stroke(C.white, 1.5, 0.3) })
+
+fab.MouseEnter:Connect(function()
+	tween(fab, 0.2, { Size = UDim2.fromOffset(50, 50) }, Enum.EasingStyle.Back)
+end)
+fab.MouseLeave:Connect(function()
+	tween(fab, 0.2, { Size = UDim2.fromOffset(44, 44) })
+end)
+fab.MouseButton1Click:Connect(function()
+	setOpen(not opened)
+end)
+
+----------------------------------------------------------------
+-- Перетаскивание окна за шапку (через общую систему activeDrag)
+----------------------------------------------------------------
+do
+	local dragStart, startPos
+
+	local function moveWindow(pos)
+		local d = pos - dragStart
+		main.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + d.X,
+			startPos.Y.Scale, startPos.Y.Offset + d.Y
+		)
+	end
+
+	header.InputBegan:Connect(function(input)
+		if isPointer(input) then
+			dragStart = input.Position
+			startPos = main.Position
+			activeDrag = moveWindow
+		end
+	end)
+end
+
+-- Старт
+selectTab("Main")
+setOpen(true)
