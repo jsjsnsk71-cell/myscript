@@ -149,7 +149,7 @@ end)
 
 local main = new("CanvasGroup", {
 	Name = "Main",
-	Size = UDim2.fromOffset(540, 350),
+	Size = UDim2.fromOffset(580, 400),
 	Position = UDim2.fromScale(0.5, 0.5),
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	BackgroundColor3 = C.bg,
@@ -415,6 +415,116 @@ local function addLabel(parent, text)
 		Size = UDim2.new(1, -6, 0, 18),
 		Parent = parent,
 	})
+end
+
+
+local HUE_SEQUENCE do
+	local keys = {}
+	for i = 0, 6 do
+		keys[#keys + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1))
+	end
+	HUE_SEQUENCE = ColorSequence.new(keys)
+end
+
+local COLOR_PRESETS = {
+	Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 60, 60), Color3.fromRGB(255, 150, 40),
+	Color3.fromRGB(255, 230, 60), Color3.fromRGB(70, 255, 100), Color3.fromRGB(0, 220, 255),
+	Color3.fromRGB(60, 110, 255), Color3.fromRGB(170, 80, 255), Color3.fromRGB(255, 90, 200),
+}
+
+-- Выбор цвета: полоса оттенков (тяни мышкой) + быстрые пресеты
+local function addColorPicker(parent, text, default, callback)
+	local row = new("Frame", {
+		Size = UDim2.new(1, -6, 0, 88),
+		BackgroundColor3 = C.element,
+		Parent = parent,
+	}, { corner(8) })
+
+	label({
+		Text = text,
+		Position = UDim2.fromOffset(14, 6),
+		Size = UDim2.new(1, -80, 0, 20),
+		Parent = row,
+	})
+
+	local swatch = new("Frame", {
+		Size = UDim2.fromOffset(30, 16),
+		Position = UDim2.new(1, -44, 0, 8),
+		BackgroundColor3 = default,
+		Parent = row,
+	}, { corner(5), stroke(C.stroke, 1) })
+
+	local hit = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(14, 32),
+		Size = UDim2.new(1, -28, 0, 18),
+		Parent = row,
+	})
+
+	new("Frame", {
+		Size = UDim2.new(1, 0, 0, 10),
+		Position = UDim2.new(0, 0, 0.5, -5),
+		BackgroundColor3 = C.white,
+		Parent = hit,
+	}, { corner(5), new("UIGradient", { Color = HUE_SEQUENCE }) })
+
+	local marker = new("Frame", {
+		Size = UDim2.fromOffset(6, 18),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale((default:ToHSV()), 0.5),
+		BackgroundColor3 = C.white,
+		Parent = hit,
+	}, { corner(3), stroke(C.black, 1) })
+
+	local function apply(color)
+		swatch.BackgroundColor3 = color
+		callback(color)
+	end
+
+	local function update(pos)
+		local rel = math.clamp((pos.X - hit.AbsolutePosition.X) / hit.AbsoluteSize.X, 0, 1)
+		marker.Position = UDim2.fromScale(rel, 0.5)
+		apply(Color3.fromHSV(rel, 1, 1))
+	end
+
+	hit.InputBegan:Connect(function(input)
+		if isPointer(input) then
+			activeDrag = update
+			update(input.Position)
+		end
+	end)
+
+	local presets = new("Frame", {
+		Position = UDim2.fromOffset(14, 58),
+		Size = UDim2.new(1, -28, 0, 22),
+		BackgroundTransparency = 1,
+		Parent = row,
+	}, {
+		new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	for _, color in ipairs(COLOR_PRESETS) do
+		local b = new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(22, 22),
+			BackgroundColor3 = color,
+			Parent = presets,
+		}, { corner(6), stroke(C.stroke, 1) })
+		b.MouseButton1Click:Connect(function()
+			local h, sat = color:ToHSV()
+			if sat > 0.1 then
+				marker.Position = UDim2.fromScale(h, 0.5)
+			end
+			apply(color)
+		end)
+	end
 end
 
 ----------------------------------------------------------------
@@ -917,6 +1027,287 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
+-- ESP: квадрат, скелет, HP и дистанция (видно сквозь стены)
+-- Рисуется через GUI поверх экрана, поэтому стены его не скрывают.
+----------------------------------------------------------------
+local ESP = {
+	enabled = false,
+	box = true,
+	skeleton = true,
+	healthBar = true,
+	healthText = true,
+	distance = true,
+	teamCheck = false,
+	maxDistance = 1500,
+	thickness = 2,
+	boxColor = Color3.fromRGB(255, 255, 255),
+	skelColor = Color3.fromRGB(0, 220, 255),
+}
+
+local ESP_STEP = "OnyxESP"
+
+local BONES_R15 = {
+	{ "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+	{ "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+	{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+	{ "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+}
+local BONES_R6 = {
+	{ "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
+	{ "Torso", "Left Leg" }, { "Torso", "Right Leg" },
+}
+local MAX_BONES = #BONES_R15
+
+local espRoot = new("Frame", {
+	Name = "ESP",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 0, -- под меню
+	Parent = gui,
+})
+
+-- Линия между двумя точками экрана (тонкий повёрнутый Frame)
+local function setLine(f, a, b, thick, color)
+	local dx, dy = b.X - a.X, b.Y - a.Y
+	f.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), thick)
+	f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+	f.Rotation = math.deg(math.atan2(dy, dx))
+	f.BackgroundColor3 = color
+	f.Visible = true
+end
+
+local function newLine(parent)
+	return new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = C.white,
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = parent,
+	})
+end
+
+local espData = {}
+
+local function createESP(plr)
+	if plr == player or espData[plr] then return end
+
+	local holder = new("Frame", {
+		Name = plr.Name,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = espRoot,
+	})
+
+	local boxStroke = stroke(ESP.boxColor, 1.5, 0)
+	local box = new("Frame", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Parent = holder,
+	}, { boxStroke })
+
+	local hpBg = new("Frame", {
+		BackgroundColor3 = C.black,
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+		Parent = holder,
+	})
+	local hpFill = new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		BackgroundColor3 = Color3.fromRGB(70, 255, 100),
+		BorderSizePixel = 0,
+		Parent = hpBg,
+	})
+
+	local function text(size)
+		return label({
+			Text = "",
+			Font = Enum.Font.GothamBold,
+			TextSize = size,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextStrokeTransparency = 0.4,
+			AnchorPoint = Vector2.new(0.5, 0),
+			Size = UDim2.fromOffset(80, 14),
+			Parent = holder,
+		})
+	end
+	local hpText = text(12)
+	local distText = text(12)
+	distText.TextColor3 = C.white
+
+	local lines = {}
+	for i = 1, MAX_BONES do
+		lines[i] = newLine(holder)
+	end
+
+	local data = {
+		holder = holder, box = box, boxStroke = boxStroke,
+		hpBg = hpBg, hpFill = hpFill, hpText = hpText, distText = distText,
+		lines = lines, parts = {}, char = nil, conns = {},
+	}
+	data.conns[1] = plr.CharacterAdded:Connect(function()
+		data.parts = {}
+	end)
+	data.conns[2] = plr.CharacterRemoving:Connect(function()
+		data.parts = {}
+	end)
+	espData[plr] = data
+end
+
+local function removeESP(plr)
+	local data = espData[plr]
+	if not data then return end
+	for _, c in ipairs(data.conns) do
+		c:Disconnect()
+	end
+	data.holder:Destroy()
+	espData[plr] = nil
+end
+
+local function getPart(data, char, name)
+	local p = data.parts[name]
+	if p and p.Parent == char then return p end
+	p = char:FindFirstChild(name)
+	data.parts[name] = p
+	return p
+end
+
+local function updateESP()
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local origin = myRoot and myRoot.Position or camera.CFrame.Position
+	local thick = ESP.thickness
+
+	for plr, d in pairs(espData) do
+		local show = false
+		local char = plr.Character
+
+		if char and not (ESP.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			local root = getPart(d, char, "HumanoidRootPart")
+			local head = getPart(d, char, "Head")
+
+			if hum and root and head and hum.Health > 0 then
+				local dist = (root.Position - origin).Magnitude
+				if dist <= ESP.maxDistance then
+					local drop = hum.RigType == Enum.HumanoidRigType.R6 and 3
+						or (hum.HipHeight + root.Size.Y / 2)
+					local top = camera:WorldToViewportPoint(head.Position + Vector3.new(0, head.Size.Y / 2 + 0.15, 0))
+					local bot = camera:WorldToViewportPoint(root.Position - Vector3.new(0, drop, 0))
+
+					if top.Z > 0 and bot.Z > 0 then
+						local h = bot.Y - top.Y
+						if h > 2 then
+							show = true
+							local w = h * 0.55
+							local cx = (top.X + bot.X) / 2
+							local x0, y0 = cx - w / 2, top.Y
+
+							-- квадрат
+							d.box.Visible = ESP.box
+							if ESP.box then
+								d.box.Position = UDim2.fromOffset(x0, y0)
+								d.box.Size = UDim2.fromOffset(w, h)
+								d.boxStroke.Color = ESP.boxColor
+								d.boxStroke.Thickness = thick
+							end
+
+							-- HP: полоса слева + число сверху
+							local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+							local hpColor = Color3.fromHSV(ratio * 0.33, 1, 1)
+
+							d.hpBg.Visible = ESP.healthBar
+							if ESP.healthBar then
+								d.hpBg.Position = UDim2.fromOffset(x0 - 7, y0)
+								d.hpBg.Size = UDim2.fromOffset(4, h)
+								d.hpFill.Size = UDim2.fromScale(1, ratio)
+								d.hpFill.BackgroundColor3 = hpColor
+							end
+
+							d.hpText.Visible = ESP.healthText
+							if ESP.healthText then
+								d.hpText.Position = UDim2.fromOffset(cx, y0 - 16)
+								d.hpText.Text = math.floor(hum.Health + 0.5) .. " HP"
+								d.hpText.TextColor3 = hpColor
+							end
+
+							-- дистанция: под квадратом
+							d.distText.Visible = ESP.distance
+							if ESP.distance then
+								d.distText.Position = UDim2.fromOffset(cx, y0 + h + 2)
+								d.distText.Text = math.floor(dist + 0.5) .. "m"
+							end
+
+							-- скелет
+							local bones = hum.RigType == Enum.HumanoidRigType.R6 and BONES_R6 or BONES_R15
+							for i = 1, MAX_BONES do
+								local line = d.lines[i]
+								local bone = ESP.skeleton and bones[i]
+								local drawn = false
+								if bone then
+									local pa = getPart(d, char, bone[1])
+									local pb = getPart(d, char, bone[2])
+									if pa and pb then
+										local a = camera:WorldToViewportPoint(pa.Position)
+										local b = camera:WorldToViewportPoint(pb.Position)
+										if a.Z > 0 and b.Z > 0 then
+											setLine(line, a, b, thick, ESP.skelColor)
+											drawn = true
+										end
+									end
+								end
+								if not drawn and line.Visible then
+									line.Visible = false
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if d.holder.Visible ~= show then
+			d.holder.Visible = show
+		end
+	end
+end
+
+function ESP.set(state)
+	if ESP.enabled == state then return end
+	ESP.enabled = state
+	if state then
+		espRoot.Visible = true
+		RunService:BindToRenderStep(ESP_STEP, Enum.RenderPriority.Camera.Value + 3, updateESP)
+	else
+		RunService:UnbindFromRenderStep(ESP_STEP)
+		espRoot.Visible = false
+	end
+end
+
+connect(Players.PlayerAdded, createESP)
+connect(Players.PlayerRemoving, removeESP)
+for _, plr in ipairs(Players:GetPlayers()) do
+	createESP(plr)
+end
+
+onCleanup(function()
+	pcall(function()
+		RunService:UnbindFromRenderStep(ESP_STEP)
+	end)
+	for _, data in pairs(espData) do
+		for _, c in ipairs(data.conns) do
+			c:Disconnect()
+		end
+	end
+end)
+
+----------------------------------------------------------------
 -- Содержимое вкладок (меняй под себя)
 ----------------------------------------------------------------
 local mainPage = createTab("Main", 1)
@@ -927,6 +1318,130 @@ addSlider(mainPage, "Speed", 0, 100, 50, function(v) print("Speed:", v) end)
 addButton(mainPage, "Run Action", function() print("Action!") end)
 
 local visualPage = createTab("Visual", 2)
+
+-- Живое превью: показывает, как ESP выглядит с текущими настройками
+local preview = new("Frame", {
+	Size = UDim2.new(1, -6, 0, 200),
+	BackgroundColor3 = C.panel,
+	Parent = visualPage,
+}, { corner(8), stroke(C.stroke, 1) })
+
+label({
+	Text = "PREVIEW",
+	Font = Enum.Font.GothamBold,
+	TextSize = 11,
+	TextColor3 = C.gray,
+	Position = UDim2.fromOffset(12, 8),
+	Size = UDim2.fromOffset(100, 14),
+	Parent = preview,
+})
+
+local fig = new("Frame", {
+	Size = UDim2.fromOffset(70, 120),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 6),
+	BackgroundTransparency = 1,
+	Parent = preview,
+})
+
+local pvBoxStroke = stroke(ESP.boxColor, ESP.thickness, 0)
+local pvBox = new("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Parent = fig,
+}, { pvBoxStroke })
+
+local pvHpBg = new("Frame", {
+	Size = UDim2.fromOffset(4, 120),
+	Position = UDim2.fromOffset(-7, 0),
+	BackgroundColor3 = C.black,
+	BackgroundTransparency = 0.35,
+	BorderSizePixel = 0,
+	Parent = fig,
+})
+new("Frame", {
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.fromScale(0, 1),
+	Size = UDim2.fromScale(1, 0.7),
+	BackgroundColor3 = Color3.fromHSV(0.7 * 0.33, 1, 1),
+	BorderSizePixel = 0,
+	Parent = pvHpBg,
+})
+
+local pvHpText = label({
+	Text = "70 HP",
+	Font = Enum.Font.GothamBold,
+	TextSize = 12,
+	TextColor3 = Color3.fromHSV(0.7 * 0.33, 1, 1),
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Position = UDim2.new(0, 0, 0, -18),
+	Size = UDim2.new(1, 0, 0, 14),
+	Parent = fig,
+})
+local pvDist = label({
+	Text = "42m",
+	Font = Enum.Font.GothamBold,
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Position = UDim2.new(0, 0, 1, 4),
+	Size = UDim2.new(1, 0, 0, 14),
+	Parent = fig,
+})
+
+local PV_POINTS = {
+	head = Vector2.new(35, 14), neck = Vector2.new(35, 28), pelvis = Vector2.new(35, 70),
+	lElbow = Vector2.new(18, 46), lHand = Vector2.new(12, 66),
+	rElbow = Vector2.new(52, 46), rHand = Vector2.new(58, 66),
+	lKnee = Vector2.new(27, 94), lFoot = Vector2.new(25, 116),
+	rKnee = Vector2.new(43, 94), rFoot = Vector2.new(45, 116),
+}
+local PV_BONES = {
+	{ "head", "neck" }, { "neck", "pelvis" },
+	{ "neck", "lElbow" }, { "lElbow", "lHand" },
+	{ "neck", "rElbow" }, { "rElbow", "rHand" },
+	{ "pelvis", "lKnee" }, { "lKnee", "lFoot" },
+	{ "pelvis", "rKnee" }, { "rKnee", "rFoot" },
+}
+local pvLines = {}
+for i = 1, #PV_BONES do
+	pvLines[i] = newLine(fig)
+end
+
+local function refreshPreview()
+	pvBox.Visible = ESP.box
+	pvBoxStroke.Color = ESP.boxColor
+	pvBoxStroke.Thickness = ESP.thickness
+	pvHpBg.Visible = ESP.healthBar
+	pvHpText.Visible = ESP.healthText
+	pvDist.Visible = ESP.distance
+	for i, bone in ipairs(PV_BONES) do
+		local line = pvLines[i]
+		if ESP.skeleton then
+			setLine(line, PV_POINTS[bone[1]], PV_POINTS[bone[2]], ESP.thickness, ESP.skelColor)
+		else
+			line.Visible = false
+		end
+	end
+end
+refreshPreview()
+
+addLabel(visualPage, "ESP (SEE THROUGH WALLS)")
+addToggle(visualPage, "Enable ESP", false, ESP.set)
+addToggle(visualPage, "Box", true, function(v) ESP.box = v refreshPreview() end)
+addToggle(visualPage, "Skeleton", true, function(v) ESP.skeleton = v refreshPreview() end)
+addToggle(visualPage, "Health Bar", true, function(v) ESP.healthBar = v refreshPreview() end)
+addToggle(visualPage, "Health Text", true, function(v) ESP.healthText = v refreshPreview() end)
+addToggle(visualPage, "Distance", true, function(v) ESP.distance = v refreshPreview() end)
+addToggle(visualPage, "Team Check", false, function(v) ESP.teamCheck = v end)
+
+addLabel(visualPage, "ESP COLORS")
+addColorPicker(visualPage, "Box Color", ESP.boxColor, function(c) ESP.boxColor = c refreshPreview() end)
+addColorPicker(visualPage, "Skeleton Color", ESP.skelColor, function(c) ESP.skelColor = c refreshPreview() end)
+
+addLabel(visualPage, "ESP SETTINGS")
+addSlider(visualPage, "Line Thickness", 1, 4, ESP.thickness, function(v) ESP.thickness = v refreshPreview() end)
+addSlider(visualPage, "ESP Distance", 100, 3000, ESP.maxDistance, function(v) ESP.maxDistance = v end)
+
 addLabel(visualPage, "PLAYER ARROWS (AROUND AIM CIRCLE)")
 addToggle(visualPage, "Player Arrows", false, Radar.set)
 addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
