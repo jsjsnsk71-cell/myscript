@@ -950,7 +950,7 @@ function Aim.set(state)
 	if Aim.enabled == state then return end
 	Aim.enabled = state
 	if state then
-		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 2, updateAim)
+		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Last.Value - 2, updateAim)
 	else
 		RunService:UnbindFromRenderStep(AIM_STEP)
 		resetAimState()
@@ -1156,7 +1156,7 @@ function Radar.set(state)
 			data.alpha = nil
 		end
 		radarFrame.Visible = true
-		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Camera.Value + 1, updateRadar)
+		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Last.Value - 1, updateRadar)
 	else
 		RunService:UnbindFromRenderStep(RADAR_STEP)
 		radarFrame.Visible = false
@@ -1527,7 +1527,7 @@ function ESP.set(state)
 	ESP.enabled = state
 	if state then
 		espRoot.Visible = true
-		RunService:BindToRenderStep(ESP_STEP, Enum.RenderPriority.Camera.Value + 3, updateESP)
+		RunService:BindToRenderStep(ESP_STEP, Enum.RenderPriority.Last.Value, updateESP)
 	else
 		RunService:UnbindFromRenderStep(ESP_STEP)
 		espRoot.Visible = false
