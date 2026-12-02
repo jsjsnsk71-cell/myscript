@@ -182,7 +182,7 @@ label({
 })
 
 label({
-	Text = "v1.2",
+	Text = "v1.3",
 	TextSize = 12,
 	TextColor3 = C.gray,
 	Position = UDim2.fromOffset(92, 4),
@@ -514,48 +514,215 @@ local function createTab(name, order)
 end
 
 ----------------------------------------------------------------
--- Стрелки на игроков (прозрачный круг в центре экрана)
+-- Аим: ЕДИНСТВЕННЫЙ круг в центре + наведение по ПКМ
+----------------------------------------------------------------
+local Aim = {
+	enabled = false,
+	showCircle = true,
+	fov = 100,          -- радиус круга (px)
+	maxDistance = 500,  -- макс. дистанция наводки (studs)
+	speed = 50,         -- 1..100 (выше = быстрее)
+	smooth = 30,        -- 0..95 (выше = плавнее)
+	wallCheck = false,
+	teamCheck = false,
+	skipDowned = true,  -- не целиться в лежачих/нокнутых
+	downedHP = 10,      -- HP <= этого значения считается "лежит"
+	closestFirst = true,-- true: ближайший по дистанции, false: ближайший к центру круга
+	part = "Head",
+}
+
+local AIM_STEP = "OnyxAim"
+
+local aimStroke = stroke(C.white, 1.5, 1)
+local aimCircle = new("Frame", {
+	Name = "AimCircle",
+	Size = UDim2.fromOffset(Aim.fov * 2, Aim.fov * 2),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 0,
+	Parent = gui,
+}, {
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
+	aimStroke,
+	new("Frame", { -- точка в центре
+		Size = UDim2.fromOffset(4, 4),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = C.white,
+		BorderSizePixel = 0,
+	}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }) }),
+})
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+-- Лежит ли игрок (нокаут/ползёт). Разные игры делают это по-разному, поэтому проверяем несколько признаков.
+local DOWNED_FLAGS = { "Downed", "Knocked", "KnockedOut", "KO", "Ragdoll", "Incapacitated", "Crawling", "Dead" }
+
+local function isDowned(char, hum, root)
+	if hum.Health <= Aim.downedHP then return true end
+
+	for _, n in ipairs(DOWNED_FLAGS) do
+		if char:GetAttribute(n) == true or hum:GetAttribute(n) == true then return true end
+		local v = char:FindFirstChild(n)
+		if v and v:IsA("BoolValue") and v.Value then return true end
+	end
+
+	if hum.PlatformStand then return true end
+	local st = hum:GetState()
+	if st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll
+		or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.GettingUp then
+		return true
+	end
+
+	-- тело горизонтально (лежит на земле)
+	if root.CFrame.UpVector.Y < 0.45 then return true end
+
+	return false
+end
+
+local function getAimTarget(camera)
+	local vs = camera.ViewportSize
+	local center = Vector2.new(vs.X / 2, vs.Y / 2)
+	local camPos = camera.CFrame.Position
+	local myChar = player.Character
+	local maxD = Aim.maxDistance
+
+	local bestPart, bestScore = nil, math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and not (Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local part = char and (char:FindFirstChild(Aim.part) or root)
+
+			if hum and root and part and hum.Health > 0
+				and not (Aim.skipDowned and isDowned(char, hum, root)) then
+
+				local dist = (part.Position - camPos).Magnitude
+				if dist <= maxD then
+					local sp, onScreen = camera:WorldToViewportPoint(part.Position)
+					if onScreen then
+						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if d <= Aim.fov then
+							local ok = true
+							if Aim.wallCheck then
+								rayParams.FilterDescendantsInstances = { myChar, char }
+								ok = workspace:Raycast(camPos, part.Position - camPos, rayParams) == nil
+							end
+							if ok then
+								local score = Aim.closestFirst and dist or d
+								if score < bestScore then
+									bestScore = score
+									bestPart = part
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestPart
+end
+
+local function updateAim(dt)
+	if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	local target = getAimTarget(camera)
+	if not target then return end
+
+	local cf = camera.CFrame
+	local goal = CFrame.lookAt(cf.Position, target.Position)
+
+	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
+	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
+	local alpha = 1 - math.exp(-rate * dt)
+
+	camera.CFrame = cf:Lerp(goal, alpha)
+end
+
+local function refreshAimCircle()
+	local show = Aim.enabled and Aim.showCircle
+	if show then
+		aimCircle.Visible = true
+	end
+	tween(aimStroke, 0.25, { Transparency = show and 0.35 or 1 })
+	for _, ch in ipairs(aimCircle:GetChildren()) do
+		if ch:IsA("Frame") then
+			tween(ch, 0.25, { BackgroundTransparency = show and 0.2 or 1 })
+		end
+	end
+	if not show then
+		task.delay(0.3, function()
+			if not (Aim.enabled and Aim.showCircle) then
+				aimCircle.Visible = false
+			end
+		end)
+	end
+end
+
+function Aim.set(state)
+	if Aim.enabled == state then return end
+	Aim.enabled = state
+	if state then
+		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 2, updateAim)
+	else
+		RunService:UnbindFromRenderStep(AIM_STEP)
+	end
+	refreshAimCircle()
+end
+
+function Aim.setShowCircle(v)
+	Aim.showCircle = v
+	refreshAimCircle()
+end
+
+function Aim.setFov(r)
+	Aim.fov = r
+	aimCircle.Size = UDim2.fromOffset(r * 2, r * 2)
+end
+
+onCleanup(function()
+	pcall(function()
+		RunService:UnbindFromRenderStep(AIM_STEP)
+	end)
+end)
+
+----------------------------------------------------------------
+-- Стрелки на игроков: вращаются вокруг круга аима
 ----------------------------------------------------------------
 local Radar = {
 	enabled = false,
-	radius = 120,
-	height = 200, -- насколько круг со стрелками поднят над центром (px)
+	gap = 28,            -- расстояние от края круга аима до стрелок (px)
 	maxDistance = 1000,
 	showDistance = true,
 }
 
 local RADAR_STEP = "OnyxRadar"
-local LABEL_OFFSET = 26 -- насколько подпись дистанции смещена внутрь круга
+local LABEL_OFFSET = 26
 
-local ringStroke = stroke(C.white, 1.5, 1)
-local centerDot = new("Frame", {
-	Size = UDim2.fromOffset(4, 4),
-	Position = UDim2.fromScale(0.5, 0.5),
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	BackgroundColor3 = C.white,
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }) })
-
+-- Невидимый контейнер в центре экрана, стрелки лежат вокруг круга аима
 local radarFrame = new("Frame", {
 	Name = "Radar",
-	Size = UDim2.fromOffset(Radar.radius * 2, Radar.radius * 2),
-	Position = UDim2.new(0.5, 0, 0.5, -Radar.height),
+	Size = UDim2.fromOffset(0, 0),
+	Position = UDim2.fromScale(0.5, 0.5),
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	BackgroundColor3 = C.black,
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
-	ZIndex = 0, -- под меню
+	ZIndex = 0,
 	Parent = gui,
-}, {
-	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
-	ringStroke,
-	centerDot,
 })
-local radarScale = new("UIScale", { Scale = 0.7, Parent = radarFrame })
 
--- [Player] = { holder, arrow, dist, root, hum, кэш последних значений... }
 local arrows = {}
 
 local function createArrow(plr)
@@ -596,7 +763,6 @@ local function createArrow(plr)
 
 	local data = { holder = holder, arrow = arrow, dist = dist, visible = false, conns = {} }
 
-	-- корень и хуманоид кэшируем и сбрасываем только при смене персонажа
 	local function resetCharacter()
 		data.root = nil
 		data.hum = nil
@@ -621,12 +787,11 @@ local function updateRadar()
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 
-	-- Горизонтальное "вперёд" камеры считаем один раз за кадр
 	local cf = camera.CFrame
 	local look = cf.LookVector
 	local fx, fz = look.X, look.Z
 	local mag = math.sqrt(fx * fx + fz * fz)
-	if mag < 1e-3 then -- камера смотрит строго вниз/вверх
+	if mag < 1e-3 then
 		local up = cf.UpVector
 		fx, fz = up.X, up.Z
 		mag = math.sqrt(fx * fx + fz * fz)
@@ -638,7 +803,7 @@ local function updateRadar()
 	local origin = myRoot and myRoot.Position or cf.Position
 	local ox, oy, oz = origin.X, origin.Y, origin.Z
 
-	local R = Radar.radius
+	local R = Aim.fov + Radar.gap -- вокруг круга аима
 	local maxD = Radar.maxDistance
 	local maxSq = maxD * maxD
 	local showDist = Radar.showDistance
@@ -658,7 +823,7 @@ local function updateRadar()
 		if root and hum and hum.Health > 0 then
 			local pos = root.Position
 			local dx, dy, dz = pos.X - ox, pos.Y - oy, pos.Z - oz
-			local sq = dx * dx + dy * dy + dz * dz -- сравниваем квадраты: без sqrt для дальних
+			local sq = dx * dx + dy * dy + dz * dz
 
 			if sq <= maxSq then
 				local right = dz * fx - dx * fz
@@ -667,9 +832,8 @@ local function updateRadar()
 
 				if hmag > 0.01 then
 					visible = true
-					local ux, uy = right / hmag, -forward / hmag -- направление на экране (вперёд = вверх)
+					local ux, uy = right / hmag, -forward / hmag
 
-					-- Пишем свойства только если значение реально изменилось
 					local px, py = math.floor(ux * R + 0.5), math.floor(uy * R + 0.5)
 					if px ~= data.x or py ~= data.y then
 						data.x, data.y = px, py
@@ -687,7 +851,7 @@ local function updateRadar()
 					end
 
 					local dist = math.sqrt(sq)
-					local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02 -- шаг 0.02, максимум 0.6
+					local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02
 					if alpha ~= data.alpha then
 						data.alpha = alpha
 						data.arrow.TextTransparency = alpha
@@ -712,52 +876,20 @@ local function updateRadar()
 	end
 end
 
-local radarToken = 0
-
 function Radar.set(state)
 	if Radar.enabled == state then return end
 	Radar.enabled = state
-	radarToken = radarToken + 1
-	local token = radarToken
 
 	if state then
 		for _, data in pairs(arrows) do
-			data.alpha = nil -- после fade-out прозрачность надо выставить заново
+			data.alpha = nil
 		end
 		radarFrame.Visible = true
-		radarScale.Scale = 0.7
-		tween(radarScale, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
-		tween(radarFrame, 0.4, { BackgroundTransparency = 0.85 })
-		tween(ringStroke, 0.4, { Transparency = 0.45 })
-		tween(centerDot, 0.4, { BackgroundTransparency = 0.2 })
-		-- сразу после камеры, чтобы стрелки не отставали на кадр
 		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Camera.Value + 1, updateRadar)
 	else
-		RunService:UnbindFromRenderStep(RADAR_STEP) -- пока выключено, ничего не считается
-		tween(radarScale, 0.35, { Scale = 0.7 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		tween(radarFrame, 0.3, { BackgroundTransparency = 1 })
-		tween(ringStroke, 0.3, { Transparency = 1 })
-		tween(centerDot, 0.3, { BackgroundTransparency = 1 })
-		for _, data in pairs(arrows) do
-			tween(data.arrow, 0.3, { TextTransparency = 1 })
-			tween(data.dist, 0.3, { TextTransparency = 1 })
-		end
-		task.delay(0.4, function()
-			if radarToken == token then
-				radarFrame.Visible = false
-			end
-		end)
+		RunService:UnbindFromRenderStep(RADAR_STEP)
+		radarFrame.Visible = false
 	end
-end
-
-function Radar.setRadius(r)
-	Radar.radius = r
-	radarFrame.Size = UDim2.fromOffset(r * 2, r * 2)
-end
-
-function Radar.setHeight(h)
-	Radar.height = h
-	radarFrame.Position = UDim2.new(0.5, 0, 0.5, -h)
 end
 
 function Radar.setShowDistance(v)
@@ -785,138 +917,6 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
--- Аим: круг в центре + наведение по ПКМ
-----------------------------------------------------------------
-local Aim = {
-	enabled = false,
-	showCircle = true,
-	fov = 100,        -- радиус круга (px)
-	speed = 50,       -- 1..100 (выше = быстрее)
-	smooth = 30,      -- 0..95 (выше = плавнее/медленнее)
-	wallCheck = false,
-	part = "Head",    -- "Head" или "HumanoidRootPart"
-}
-
-local AIM_STEP = "OnyxAim"
-
-local aimStroke = stroke(C.white, 1.5, 1)
-local aimCircle = new("Frame", {
-	Name = "AimCircle",
-	Size = UDim2.fromOffset(Aim.fov * 2, Aim.fov * 2),
-	Position = UDim2.fromScale(0.5, 0.5),
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Visible = false,
-	ZIndex = 0,
-	Parent = gui,
-}, {
-	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
-	aimStroke,
-})
-
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-
-local function getAimTarget(camera)
-	local vs = camera.ViewportSize
-	local center = Vector2.new(vs.X / 2, vs.Y / 2)
-	local camPos = camera.CFrame.Position
-	local myChar = player.Character
-
-	local bestPart, bestDist = nil, Aim.fov
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player then
-			local char = plr.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local part = char and (char:FindFirstChild(Aim.part) or char:FindFirstChild("HumanoidRootPart"))
-
-			if hum and hum.Health > 0 and part then
-				local sp, onScreen = camera:WorldToViewportPoint(part.Position)
-				if onScreen then
-					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					if d <= bestDist then
-						local ok = true
-						if Aim.wallCheck then
-							rayParams.FilterDescendantsInstances = { myChar, char }
-							ok = workspace:Raycast(camPos, part.Position - camPos, rayParams) == nil
-						end
-						if ok then
-							bestDist = d
-							bestPart = part
-						end
-					end
-				end
-			end
-		end
-	end
-
-	return bestPart
-end
-
-local function updateAim(dt)
-	if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-
-	local target = getAimTarget(camera)
-	if not target then return end
-
-	local cf = camera.CFrame
-	local goal = CFrame.lookAt(cf.Position, target.Position)
-
-	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
-	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
-	local alpha = 1 - math.exp(-rate * dt)
-
-	camera.CFrame = cf:Lerp(goal, alpha)
-end
-
-local function refreshAimCircle()
-	local show = Aim.enabled and Aim.showCircle
-	if show then
-		aimCircle.Visible = true
-	end
-	tween(aimStroke, 0.25, { Transparency = show and 0.35 or 1 })
-	if not show then
-		task.delay(0.3, function()
-			if not (Aim.enabled and Aim.showCircle) then
-				aimCircle.Visible = false
-			end
-		end)
-	end
-end
-
-function Aim.set(state)
-	if Aim.enabled == state then return end
-	Aim.enabled = state
-	if state then
-		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 2, updateAim)
-	else
-		RunService:UnbindFromRenderStep(AIM_STEP)
-	end
-	refreshAimCircle()
-end
-
-function Aim.setShowCircle(v)
-	Aim.showCircle = v
-	refreshAimCircle()
-end
-
-function Aim.setFov(r)
-	Aim.fov = r
-	aimCircle.Size = UDim2.fromOffset(r * 2, r * 2)
-end
-
-onCleanup(function()
-	pcall(function()
-		RunService:UnbindFromRenderStep(AIM_STEP)
-	end)
-end)
-
-----------------------------------------------------------------
 -- Содержимое вкладок (меняй под себя)
 ----------------------------------------------------------------
 local mainPage = createTab("Main", 1)
@@ -927,11 +927,10 @@ addSlider(mainPage, "Speed", 0, 100, 50, function(v) print("Speed:", v) end)
 addButton(mainPage, "Run Action", function() print("Action!") end)
 
 local visualPage = createTab("Visual", 2)
-addLabel(visualPage, "PLAYER ARROWS")
+addLabel(visualPage, "PLAYER ARROWS (AROUND AIM CIRCLE)")
 addToggle(visualPage, "Player Arrows", false, Radar.set)
 addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
-addSlider(visualPage, "Circle Size", 60, 250, Radar.radius, Radar.setRadius)
-addSlider(visualPage, "Circle Height", 0, 400, Radar.height, Radar.setHeight)
+addSlider(visualPage, "Arrow Gap", 5, 100, Radar.gap, function(v) Radar.gap = v end)
 addSlider(visualPage, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
 
 local aimPage = createTab("Aim", 3)
@@ -939,9 +938,16 @@ addLabel(aimPage, "AIM (HOLD RIGHT MOUSE)")
 addToggle(aimPage, "Enable Aim", false, Aim.set)
 addToggle(aimPage, "Show Circle", true, Aim.setShowCircle)
 addToggle(aimPage, "Wall Check", false, function(v) Aim.wallCheck = v end)
+addToggle(aimPage, "Team Check", false, function(v) Aim.teamCheck = v end)
 addToggle(aimPage, "Target Head", true, function(v)
 	Aim.part = v and "Head" or "HumanoidRootPart"
 end)
+addLabel(aimPage, "PRIORITY")
+addToggle(aimPage, "Skip Downed", true, function(v) Aim.skipDowned = v end)
+addToggle(aimPage, "Closest First", true, function(v) Aim.closestFirst = v end)
+addSlider(aimPage, "Downed HP", 0, 50, Aim.downedHP, function(v) Aim.downedHP = v end)
+addLabel(aimPage, "RANGE & SPEED")
+addSlider(aimPage, "Aim Distance", 20, 2000, Aim.maxDistance, function(v) Aim.maxDistance = v end)
 addSlider(aimPage, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
 addSlider(aimPage, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
 addSlider(aimPage, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
