@@ -133,6 +133,7 @@ end)
 local gui = new("ScreenGui", {
 	Name = "OnyxUI",
 	ResetOnSpawn = false,
+	IgnoreGuiInset = true, -- точный центр экрана
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	Parent = playerGui,
 })
@@ -181,7 +182,7 @@ label({
 })
 
 label({
-	Text = "v1.1",
+	Text = "v1.2",
 	TextSize = 12,
 	TextColor3 = C.gray,
 	Position = UDim2.fromOffset(92, 4),
@@ -518,6 +519,7 @@ end
 local Radar = {
 	enabled = false,
 	radius = 120,
+	height = 200, -- насколько круг со стрелками поднят над центром (px)
 	maxDistance = 1000,
 	showDistance = true,
 }
@@ -538,7 +540,7 @@ local centerDot = new("Frame", {
 local radarFrame = new("Frame", {
 	Name = "Radar",
 	Size = UDim2.fromOffset(Radar.radius * 2, Radar.radius * 2),
-	Position = UDim2.fromScale(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, -Radar.height),
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	BackgroundColor3 = C.black,
 	BackgroundTransparency = 1,
@@ -753,6 +755,11 @@ function Radar.setRadius(r)
 	radarFrame.Size = UDim2.fromOffset(r * 2, r * 2)
 end
 
+function Radar.setHeight(h)
+	Radar.height = h
+	radarFrame.Position = UDim2.new(0.5, 0, 0.5, -h)
+end
+
 function Radar.setShowDistance(v)
 	Radar.showDistance = v
 	for _, data in pairs(arrows) do
@@ -778,6 +785,138 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
+-- Аим: круг в центре + наведение по ПКМ
+----------------------------------------------------------------
+local Aim = {
+	enabled = false,
+	showCircle = true,
+	fov = 100,        -- радиус круга (px)
+	speed = 50,       -- 1..100 (выше = быстрее)
+	smooth = 30,      -- 0..95 (выше = плавнее/медленнее)
+	wallCheck = false,
+	part = "Head",    -- "Head" или "HumanoidRootPart"
+}
+
+local AIM_STEP = "OnyxAim"
+
+local aimStroke = stroke(C.white, 1.5, 1)
+local aimCircle = new("Frame", {
+	Name = "AimCircle",
+	Size = UDim2.fromOffset(Aim.fov * 2, Aim.fov * 2),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 0,
+	Parent = gui,
+}, {
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
+	aimStroke,
+})
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function getAimTarget(camera)
+	local vs = camera.ViewportSize
+	local center = Vector2.new(vs.X / 2, vs.Y / 2)
+	local camPos = camera.CFrame.Position
+	local myChar = player.Character
+
+	local bestPart, bestDist = nil, Aim.fov
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local part = char and (char:FindFirstChild(Aim.part) or char:FindFirstChild("HumanoidRootPart"))
+
+			if hum and hum.Health > 0 and part then
+				local sp, onScreen = camera:WorldToViewportPoint(part.Position)
+				if onScreen then
+					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+					if d <= bestDist then
+						local ok = true
+						if Aim.wallCheck then
+							rayParams.FilterDescendantsInstances = { myChar, char }
+							ok = workspace:Raycast(camPos, part.Position - camPos, rayParams) == nil
+						end
+						if ok then
+							bestDist = d
+							bestPart = part
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestPart
+end
+
+local function updateAim(dt)
+	if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	local target = getAimTarget(camera)
+	if not target then return end
+
+	local cf = camera.CFrame
+	local goal = CFrame.lookAt(cf.Position, target.Position)
+
+	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
+	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
+	local alpha = 1 - math.exp(-rate * dt)
+
+	camera.CFrame = cf:Lerp(goal, alpha)
+end
+
+local function refreshAimCircle()
+	local show = Aim.enabled and Aim.showCircle
+	if show then
+		aimCircle.Visible = true
+	end
+	tween(aimStroke, 0.25, { Transparency = show and 0.35 or 1 })
+	if not show then
+		task.delay(0.3, function()
+			if not (Aim.enabled and Aim.showCircle) then
+				aimCircle.Visible = false
+			end
+		end)
+	end
+end
+
+function Aim.set(state)
+	if Aim.enabled == state then return end
+	Aim.enabled = state
+	if state then
+		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 2, updateAim)
+	else
+		RunService:UnbindFromRenderStep(AIM_STEP)
+	end
+	refreshAimCircle()
+end
+
+function Aim.setShowCircle(v)
+	Aim.showCircle = v
+	refreshAimCircle()
+end
+
+function Aim.setFov(r)
+	Aim.fov = r
+	aimCircle.Size = UDim2.fromOffset(r * 2, r * 2)
+end
+
+onCleanup(function()
+	pcall(function()
+		RunService:UnbindFromRenderStep(AIM_STEP)
+	end)
+end)
+
+----------------------------------------------------------------
 -- Содержимое вкладок (меняй под себя)
 ----------------------------------------------------------------
 local mainPage = createTab("Main", 1)
@@ -792,9 +931,22 @@ addLabel(visualPage, "PLAYER ARROWS")
 addToggle(visualPage, "Player Arrows", false, Radar.set)
 addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
 addSlider(visualPage, "Circle Size", 60, 250, Radar.radius, Radar.setRadius)
+addSlider(visualPage, "Circle Height", 0, 400, Radar.height, Radar.setHeight)
 addSlider(visualPage, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
 
-local settingsPage = createTab("Settings", 3)
+local aimPage = createTab("Aim", 3)
+addLabel(aimPage, "AIM (HOLD RIGHT MOUSE)")
+addToggle(aimPage, "Enable Aim", false, Aim.set)
+addToggle(aimPage, "Show Circle", true, Aim.setShowCircle)
+addToggle(aimPage, "Wall Check", false, function(v) Aim.wallCheck = v end)
+addToggle(aimPage, "Target Head", true, function(v)
+	Aim.part = v and "Head" or "HumanoidRootPart"
+end)
+addSlider(aimPage, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
+addSlider(aimPage, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
+addSlider(aimPage, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
+
+local settingsPage = createTab("Settings", 4)
 addLabel(settingsPage, "SETTINGS")
 addToggle(settingsPage, "Notifications", true, function(v) print("Notifications:", v) end)
 addButton(settingsPage, "Destroy UI", function() gui:Destroy() end)
