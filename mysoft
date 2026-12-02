@@ -727,6 +727,7 @@ local Aim = {
 	skipDowned = true,  -- не целиться в лежачих/нокнутых
 	downedHP = 10,      -- HP <= этого значения считается "лежит"
 	closestFirst = true,-- true: ближайший по дистанции, false: ближайший к центру круга
+	prediction = 0,     -- мс упреждения для движущихся целей
 	part = "Head",
 }
 
@@ -784,74 +785,145 @@ local function isDowned(char, hum, root, health)
 	return false
 end
 
-local function getAimTarget(camera)
+-- Собственное состояние аима: камера Roblox каждый кадр перезаписывает CFrame,
+-- поэтому поворот храним сами и накладываем поверх камеры после её скрипта.
+local aimState = { rot = nil, prevGoal = nil, lockPlr = nil, offset = nil }
+
+local function resetAimState()
+	aimState.rot = nil
+	aimState.prevGoal = nil
+	aimState.lockPlr = nil
+	aimState.offset = nil
+end
+
+-- Проверка одного игрока как цели. Возвращает позицию точки, дистанцию, расстояние до центра и корень.
+local function evalTarget(plr, camera, camPos, center, myChar, wantHead, fovMul)
+	local char = plr.Character
+	if plr == player or not char then return end
+	if Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team then return end
+
+	local rig = getRig(char)
+	local root = rig.root
+	if not root then return end
+
+	local health = getHealth(char, rig)
+	if health <= 0 then return end
+	if Aim.skipDowned and isDowned(char, rig.hum, root, health) then return end
+
+	local pos = getAimPosition(char, rig, wantHead)
+	if not pos then return end
+
+	local dist = (pos - camPos).Magnitude
+	if dist > Aim.maxDistance then return end
+
+	local sp, onScreen = camera:WorldToViewportPoint(pos)
+	if not onScreen then return end
+
+	local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+	if d > Aim.fov * fovMul then return end
+
+	if Aim.wallCheck then
+		rayParams.FilterDescendantsInstances = { myChar, char }
+		if workspace:Raycast(camPos, pos - camPos, rayParams) then return end
+	end
+
+	return pos, dist, d, root
+end
+
+-- Сглаживаем только смещение точки относительно корня (убирает дрожь головы от анимаций),
+-- сам корень отслеживается без задержки. Плюс упреждение по скорости цели.
+local function finalizeTarget(plr, pos, root, dt)
+	local off = pos - root.Position
+	if aimState.lockPlr == plr and aimState.offset then
+		off = aimState.offset:Lerp(off, 1 - math.exp(-15 * dt))
+	end
+	aimState.lockPlr = plr
+	aimState.offset = off
+
+	local result = root.Position + off
+	if Aim.prediction > 0 then
+		result += root.AssemblyLinearVelocity * (Aim.prediction / 1000)
+	end
+	return result
+end
+
+local function getAimTarget(camera, dt)
 	local vs = camera.ViewportSize
 	local center = Vector2.new(vs.X / 2, vs.Y / 2)
 	local camPos = camera.CFrame.Position
 	local myChar = player.Character
-	local maxD = Aim.maxDistance
 	local wantHead = Aim.part == "Head"
 
-	local bestPos, bestScore = nil, math.huge
+	-- пока зажата кнопка, держимся за текущую цель (не прыгаем между игроками)
+	local locked = aimState.lockPlr
+	if locked then
+		local pos, _, _, root = evalTarget(locked, camera, camPos, center, myChar, wantHead, 1.4)
+		if pos then
+			return finalizeTarget(locked, pos, root, dt)
+		end
+		resetAimState()
+	end
 
+	local bestPlr, bestPos, bestRoot, bestScore = nil, nil, nil, math.huge
 	for _, plr in ipairs(Players:GetPlayers()) do
-		local char = plr.Character
-		if plr ~= player and char and not (Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
-			local rig = getRig(char)
-			local root = rig.root
-
-			if root then
-				local health = getHealth(char, rig)
-				if health > 0 and not (Aim.skipDowned and isDowned(char, rig.hum, root, health)) then
-					local pos = getAimPosition(char, rig, wantHead)
-					if pos then
-						local dist = (pos - camPos).Magnitude
-						if dist <= maxD then
-							local sp, onScreen = camera:WorldToViewportPoint(pos)
-							if onScreen then
-								local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-								if d <= Aim.fov then
-									local ok = true
-									if Aim.wallCheck then
-										rayParams.FilterDescendantsInstances = { myChar, char }
-										ok = workspace:Raycast(camPos, pos - camPos, rayParams) == nil
-									end
-									if ok then
-										local score = Aim.closestFirst and dist or d
-										if score < bestScore then
-											bestScore = score
-											bestPos = pos
-										end
-									end
-								end
-							end
-						end
-					end
-				end
+		local pos, dist, d, root = evalTarget(plr, camera, camPos, center, myChar, wantHead, 1)
+		if pos then
+			local score = Aim.closestFirst and dist or d
+			if score < bestScore then
+				bestScore, bestPlr, bestPos, bestRoot = score, plr, pos, root
 			end
 		end
 	end
 
-	return bestPos
+	if not bestPlr then return nil end
+	aimState.offset = nil
+	aimState.prevGoal = nil
+	return finalizeTarget(bestPlr, bestPos, bestRoot, dt)
 end
 
 local function updateAim(dt)
-	if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 
-	local target = getAimTarget(camera)
-	if not target then return end
+	local st = aimState
+	local cf = camera.CFrame -- то, что выставил скрипт камеры Roblox в этом кадре
+	local holding = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+	local target = holding and getAimTarget(camera, dt) or nil
 
-	local cf = camera.CFrame
-	local goal = CFrame.lookAt(cf.Position, target)
+	if not target then
+		st.lockPlr, st.prevGoal, st.offset = nil, nil, nil
+		if st.rot then
+			-- плавно возвращаем камеру к обычному управлению, без рывка
+			st.rot = st.rot:Lerp(cf.Rotation, 1 - math.exp(-20 * dt))
+			if st.rot.LookVector:Dot(cf.LookVector) > 0.99999 then
+				st.rot = nil
+			else
+				camera.CFrame = CFrame.new(cf.Position) * st.rot
+			end
+		end
+		return
+	end
+
+	if not st.rot then
+		st.rot = cf.Rotation
+	end
+
+	local goal = CFrame.lookAt(cf.Position, target).Rotation
+
+	-- цель сдвинулась -> сдвигаем и прицел на то же, чтобы движущаяся цель не "убегала" от прицела
+	if st.prevGoal then
+		st.rot = (goal * st.prevGoal:Inverse()) * st.rot
+	end
+	st.prevGoal = goal
 
 	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
 	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
 	local alpha = 1 - math.exp(-rate * dt)
 
-	camera.CFrame = cf:Lerp(goal, alpha)
+	st.rot = st.rot:Lerp(goal, alpha)
+	st.rot = CFrame.lookAt(Vector3.zero, st.rot.LookVector) -- защита от накопления погрешности
+
+	camera.CFrame = CFrame.new(cf.Position) * st.rot
 end
 
 local function refreshAimCircle()
@@ -881,6 +953,7 @@ function Aim.set(state)
 		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 2, updateAim)
 	else
 		RunService:UnbindFromRenderStep(AIM_STEP)
+		resetAimState()
 	end
 	refreshAimCircle()
 end
@@ -1240,10 +1313,12 @@ local function createESP(plr)
 	data.conns[1] = plr.CharacterAdded:Connect(function()
 		data.parts = {}
 		data.motors = nil
+		data.H = nil
 	end)
 	data.conns[2] = plr.CharacterRemoving:Connect(function()
 		data.parts = {}
 		data.motors = nil
+		data.H = nil
 	end)
 	espData[plr] = data
 end
@@ -1339,7 +1414,7 @@ local function drawSkeleton(d, char, camera, rig, thick)
 	end
 end
 
-local function updateESP()
+local function updateESP(dt)
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 
@@ -1362,16 +1437,28 @@ local function updateESP()
 
 				if health > 0 and dist <= ESP.maxDistance then
 					local topPos, botPos
-					if rig.standard and rig.head then
-						local drop = hum.RigType == Enum.HumanoidRigType.R6 and 3
-							or (hum.HipHeight + root.Size.Y / 2)
-						topPos = rig.head.Position + Vector3.new(0, rig.head.Size.Y / 2 + 0.15, 0)
-						botPos = root.Position - Vector3.new(0, drop, 0)
+					local rp = root.Position
+					if rig.standard then
+						-- R6/R15: высота считается от корня, а не от головы -> не дёргается при беге и анимациях
+						local scale = root.Size.Y / 2
+						local down = hum.RigType == Enum.HumanoidRigType.R6 and 3 * scale
+							or (hum.HipHeight + scale)
+						topPos = rp + Vector3.new(0, 2.6 * scale, 0)
+						botPos = rp - Vector3.new(0, down, 0)
 					elseif char:IsA("Model") then
-						-- реалистичные/кастомные модели: габариты всей модели
+						-- реалистичные модели: габариты плавно усредняются, поэтому махи руками/ногами не дёргают рамку
 						local cf, size = char:GetBoundingBox()
-						topPos = cf.Position + Vector3.new(0, size.Y / 2, 0)
-						botPos = cf.Position - Vector3.new(0, size.Y / 2, 0)
+						local off = cf.Position.Y - rp.Y
+						if not d.H then
+							d.H, d.off = size.Y, off
+						else
+							local k = 1 - math.exp(-6 * dt)
+							d.H += (size.Y - d.H) * k
+							d.off += (off - d.off) * k
+						end
+						local cy = rp.Y + d.off
+						topPos = Vector3.new(rp.X, cy + d.H / 2, rp.Z)
+						botPos = Vector3.new(rp.X, cy - d.H / 2, rp.Z)
 					end
 
 					if topPos then
@@ -1623,6 +1710,7 @@ addSlider(aimPage, "Aim Distance", 20, 2000, Aim.maxDistance, function(v) Aim.ma
 addSlider(aimPage, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
 addSlider(aimPage, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
 addSlider(aimPage, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
+addSlider(aimPage, "Prediction (ms)", 0, 300, Aim.prediction, function(v) Aim.prediction = v end)
 
 local settingsPage = createTab("Settings", 4)
 addLabel(settingsPage, "SETTINGS")
