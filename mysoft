@@ -1,4 +1,4 @@
--- ONYX UI | LocalScript (оптимизированная версия)
+-- ONYX UI | LocalScript (оптимизированная версия v2)
 -- Положи в StarterPlayer > StarterPlayerScripts
 -- Открыть/закрыть меню: RightShift или кнопка "O" слева
 
@@ -113,19 +113,33 @@ local function isMove(input)
 end
 
 -- Одна общая система перетаскивания (слайдеры + окно) вместо отдельных подключений на каждый элемент
+-- Подключения к InputChanged/InputEnded живут только пока что-то тянут:
+-- иначе Lua-функция вызывалась бы на каждое движение мыши (до 1000 раз/сек).
 local activeDrag -- функция(position) или nil
+local dragMoveConn, dragEndConn
 
-connect(UserInputService.InputChanged, function(input)
-	if activeDrag and isMove(input) then
-		activeDrag(input.Position)
-	end
-end)
+local function stopDrag()
+	activeDrag = nil
+	if dragMoveConn then dragMoveConn:Disconnect() dragMoveConn = nil end
+	if dragEndConn then dragEndConn:Disconnect() dragEndConn = nil end
+end
 
-connect(UserInputService.InputEnded, function(input)
-	if activeDrag and isPointer(input) then
-		activeDrag = nil
-	end
-end)
+local function startDrag(fn)
+	stopDrag()
+	activeDrag = fn
+	dragMoveConn = UserInputService.InputChanged:Connect(function(input)
+		if activeDrag and isMove(input) then
+			activeDrag(input.Position)
+		end
+	end)
+	dragEndConn = UserInputService.InputEnded:Connect(function(input)
+		if isPointer(input) then
+			stopDrag()
+		end
+	end)
+end
+
+onCleanup(stopDrag)
 
 ----------------------------------------------------------------
 -- ScreenGui + окно
@@ -133,7 +147,6 @@ end)
 local gui = new("ScreenGui", {
 	Name = "OnyxUI",
 	ResetOnSpawn = false,
-	IgnoreGuiInset = true, -- точный центр экрана
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	Parent = playerGui,
 })
@@ -147,19 +160,30 @@ gui.Destroying:Connect(function()
 	end
 end)
 
-local main = new("CanvasGroup", {
-	Name = "Main",
-	Size = UDim2.fromOffset(580, 400),
+-- window: обычный Frame (его двигаем и масштабируем).
+-- main: CanvasGroup внутри него, нужен только для общего fade-in/out.
+-- Всё, что анимируется постоянно, держим ВНЕ CanvasGroup (см. divider),
+-- иначе он перерисовывается целиком каждый кадр.
+local window = new("Frame", {
+	Name = "Window",
+	Size = UDim2.fromOffset(540, 350),
 	Position = UDim2.fromScale(0.5, 0.5),
 	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	Visible = false,
+	Parent = gui,
+})
+
+local scale = new("UIScale", { Scale = 0.85, Parent = window })
+
+local main = new("CanvasGroup", {
+	Name = "Main",
+	Size = UDim2.fromScale(1, 1),
 	BackgroundColor3 = C.bg,
 	BorderSizePixel = 0,
 	GroupTransparency = 1,
-	Visible = false,
-	Parent = gui,
+	Parent = window,
 }, { corner(10), stroke(C.stroke, 1) })
-
-local scale = new("UIScale", { Scale = 0.85, Parent = main })
 
 ----------------------------------------------------------------
 -- Шапка
@@ -182,7 +206,7 @@ label({
 })
 
 label({
-	Text = "v1.3",
+	Text = "v1.1",
 	TextSize = 12,
 	TextColor3 = C.gray,
 	Position = UDim2.fromOffset(92, 4),
@@ -208,8 +232,9 @@ local divider = new("Frame", {
 	Size = UDim2.new(1, 0, 0, 1),
 	Position = UDim2.new(0, 0, 0, 48),
 	BackgroundColor3 = C.white,
+	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	Parent = main,
+	Parent = window, -- не в main: анимированный градиент не должен инвалидировать CanvasGroup
 })
 local grad = new("UIGradient", {
 	Transparency = NumberSequence.new({
@@ -361,9 +386,12 @@ local function addSlider(parent, text, min, max, default, callback)
 	}, { corner(3) })
 
 	local lastValue = default
+	local lastRel = (default - min) / (max - min)
 
 	local function update(pos)
 		local rel = math.clamp((pos.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+		if rel == lastRel then return end
+		lastRel = rel
 		fill.Size = UDim2.fromScale(rel, 1) -- напрямую, без твина на каждое движение мыши
 
 		local value = math.floor(min + (max - min) * rel + 0.5)
@@ -376,7 +404,7 @@ local function addSlider(parent, text, min, max, default, callback)
 
 	hit.InputBegan:Connect(function(input)
 		if isPointer(input) then
-			activeDrag = update
+			startDrag(update)
 			update(input.Position)
 		end
 	end)
@@ -397,11 +425,17 @@ local function addButton(parent, text, callback)
 	local normal, hovered = C.white, Color3.fromRGB(215, 215, 215)
 	hoverEffect(btn, normal, hovered)
 
+	-- UIScale вместо анимации Size: Size внутри UIListLayout заставляет
+	-- пересчитывать раскладку всей страницы на каждом кадре твина
+	local press = new("UIScale", { Parent = btn })
 	btn.MouseButton1Down:Connect(function()
-		tween(btn, 0.08, { Size = UDim2.new(1, -14, 0, 36) })
+		tween(press, 0.08, { Scale = 0.94 })
 	end)
 	btn.MouseButton1Up:Connect(function()
-		tween(btn, 0.2, { Size = UDim2.new(1, -6, 0, 40) }, Enum.EasingStyle.Back)
+		tween(press, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(press, 0.15, { Scale = 1 })
 	end)
 	btn.MouseButton1Click:Connect(callback)
 end
@@ -415,116 +449,6 @@ local function addLabel(parent, text)
 		Size = UDim2.new(1, -6, 0, 18),
 		Parent = parent,
 	})
-end
-
-
-local HUE_SEQUENCE do
-	local keys = {}
-	for i = 0, 6 do
-		keys[#keys + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1))
-	end
-	HUE_SEQUENCE = ColorSequence.new(keys)
-end
-
-local COLOR_PRESETS = {
-	Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 60, 60), Color3.fromRGB(255, 150, 40),
-	Color3.fromRGB(255, 230, 60), Color3.fromRGB(70, 255, 100), Color3.fromRGB(0, 220, 255),
-	Color3.fromRGB(60, 110, 255), Color3.fromRGB(170, 80, 255), Color3.fromRGB(255, 90, 200),
-}
-
--- Выбор цвета: полоса оттенков (тяни мышкой) + быстрые пресеты
-local function addColorPicker(parent, text, default, callback)
-	local row = new("Frame", {
-		Size = UDim2.new(1, -6, 0, 88),
-		BackgroundColor3 = C.element,
-		Parent = parent,
-	}, { corner(8) })
-
-	label({
-		Text = text,
-		Position = UDim2.fromOffset(14, 6),
-		Size = UDim2.new(1, -80, 0, 20),
-		Parent = row,
-	})
-
-	local swatch = new("Frame", {
-		Size = UDim2.fromOffset(30, 16),
-		Position = UDim2.new(1, -44, 0, 8),
-		BackgroundColor3 = default,
-		Parent = row,
-	}, { corner(5), stroke(C.stroke, 1) })
-
-	local hit = new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(14, 32),
-		Size = UDim2.new(1, -28, 0, 18),
-		Parent = row,
-	})
-
-	new("Frame", {
-		Size = UDim2.new(1, 0, 0, 10),
-		Position = UDim2.new(0, 0, 0.5, -5),
-		BackgroundColor3 = C.white,
-		Parent = hit,
-	}, { corner(5), new("UIGradient", { Color = HUE_SEQUENCE }) })
-
-	local marker = new("Frame", {
-		Size = UDim2.fromOffset(6, 18),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale((default:ToHSV()), 0.5),
-		BackgroundColor3 = C.white,
-		Parent = hit,
-	}, { corner(3), stroke(C.black, 1) })
-
-	local function apply(color)
-		swatch.BackgroundColor3 = color
-		callback(color)
-	end
-
-	local function update(pos)
-		local rel = math.clamp((pos.X - hit.AbsolutePosition.X) / hit.AbsoluteSize.X, 0, 1)
-		marker.Position = UDim2.fromScale(rel, 0.5)
-		apply(Color3.fromHSV(rel, 1, 1))
-	end
-
-	hit.InputBegan:Connect(function(input)
-		if isPointer(input) then
-			activeDrag = update
-			update(input.Position)
-		end
-	end)
-
-	local presets = new("Frame", {
-		Position = UDim2.fromOffset(14, 58),
-		Size = UDim2.new(1, -28, 0, 22),
-		BackgroundTransparency = 1,
-		Parent = row,
-	}, {
-		new("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			Padding = UDim.new(0, 6),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
-
-	for _, color in ipairs(COLOR_PRESETS) do
-		local b = new("TextButton", {
-			Text = "",
-			AutoButtonColor = false,
-			Size = UDim2.fromOffset(22, 22),
-			BackgroundColor3 = color,
-			Parent = presets,
-		}, { corner(6), stroke(C.stroke, 1) })
-		b.MouseButton1Click:Connect(function()
-			local h, sat = color:ToHSV()
-			if sat > 0.1 then
-				marker.Position = UDim2.fromScale(h, 0.5)
-			end
-			apply(color)
-		end)
-	end
 end
 
 ----------------------------------------------------------------
@@ -624,382 +548,47 @@ local function createTab(name, order)
 end
 
 ----------------------------------------------------------------
--- Универсальный разбор персонажа (R6 / R15 / реалистичные и кастомные модели)
--- Ищет Humanoid, корень и голову по любым именам, а если головы нет - берёт верх модели.
-----------------------------------------------------------------
-local rigCache = setmetatable({}, { __mode = "k" })
-
-local function validPart(part)
-	return part and not part:FindFirstAncestorOfClass("Accessory") and not part:FindFirstAncestorOfClass("Tool")
-end
-
-local function findByName(char, pattern)
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") and d.Name:lower():find(pattern) and validPart(d) then
-			return d
-		end
-	end
-end
-
-local ROOT_PATTERNS = { "torso", "chest", "spine", "pelvis", "hips", "body" }
-
-local function getRig(char)
-	local rig = rigCache[char]
-	if not rig then
-		rig = {}
-		rigCache[char] = rig
-	end
-
-	if not (rig.hum and rig.hum.Parent) then
-		rig.hum = char:FindFirstChildOfClass("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
-	end
-	local hum = rig.hum
-
-	if not (rig.root and rig.root:IsDescendantOf(char)) then
-		local root = char:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart) or char.PrimaryPart
-		if not root then
-			for _, pat in ipairs(ROOT_PATTERNS) do
-				root = findByName(char, pat)
-				if root then break end
-			end
-		end
-		rig.root = root or char:FindFirstChildWhichIsA("BasePart", true)
-	end
-
-	if not (rig.head and rig.head:IsDescendantOf(char)) then
-		local now = os.clock()
-		if now - (rig.headTry or 0) > 1 then -- поиск раз в секунду, а не каждый кадр
-			rig.headTry = now
-			rig.head = char:FindFirstChild("Head") or findByName(char, "head")
-		end
-	end
-
-	rig.standard = char:FindFirstChild("HumanoidRootPart") ~= nil and hum ~= nil
-	return rig
-end
-
--- Здоровье: Humanoid, а если его нет - атрибут/значение Health
-local function getHealth(char, rig)
-	local hum = rig.hum
-	if hum then return hum.Health, hum.MaxHealth end
-
-	local h = char:GetAttribute("Health") or char:GetAttribute("health")
-	local hv = char:FindFirstChild("Health")
-	if hv and (hv:IsA("NumberValue") or hv:IsA("IntValue")) then h = hv.Value end
-	if type(h) == "number" then
-		local m = char:GetAttribute("MaxHealth") or 100
-		return h, type(m) == "number" and m or 100
-	end
-	return 100, 100
-end
-
--- Точка прицеливания: голова или тело. Нет головы -> верх габаритов модели.
-local function getAimPosition(char, rig, wantHead)
-	local model = char:IsA("Model")
-	if wantHead then
-		if rig.head then return rig.head.Position end
-		if model then
-			local cf, size = char:GetBoundingBox()
-			return cf.Position + Vector3.new(0, size.Y * 0.38, 0)
-		end
-	else
-		if rig.standard and rig.root then return rig.root.Position end
-		if model then
-			local cf = char:GetBoundingBox()
-			return cf.Position
-		end
-	end
-	return rig.root and rig.root.Position
-end
-
-----------------------------------------------------------------
--- Аим: ЕДИНСТВЕННЫЙ круг в центре + наведение по ПКМ
-----------------------------------------------------------------
-local Aim = {
-	enabled = false,
-	showCircle = true,
-	fov = 100,          -- радиус круга (px)
-	maxDistance = 500,  -- макс. дистанция наводки (studs)
-	speed = 50,         -- 1..100 (выше = быстрее)
-	smooth = 30,        -- 0..95 (выше = плавнее)
-	wallCheck = false,
-	teamCheck = false,
-	skipDowned = true,  -- не целиться в лежачих/нокнутых
-	downedHP = 10,      -- HP <= этого значения считается "лежит"
-	closestFirst = true,-- true: ближайший по дистанции, false: ближайший к центру круга
-	prediction = 0,     -- мс упреждения для движущихся целей
-	part = "Head",
-}
-
-local AIM_STEP = "OnyxAim"
-
-local aimStroke = stroke(C.white, 1.5, 1)
-local aimCircle = new("Frame", {
-	Name = "AimCircle",
-	Size = UDim2.fromOffset(Aim.fov * 2, Aim.fov * 2),
-	Position = UDim2.fromScale(0.5, 0.5),
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Visible = false,
-	ZIndex = 0,
-	Parent = gui,
-}, {
-	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
-	aimStroke,
-	new("Frame", { -- точка в центре
-		Size = UDim2.fromOffset(4, 4),
-		Position = UDim2.fromScale(0.5, 0.5),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = C.white,
-		BorderSizePixel = 0,
-	}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }) }),
-})
-
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-
--- Лежит ли игрок (нокаут/ползёт). Разные игры делают это по-разному, поэтому проверяем несколько признаков.
-local DOWNED_FLAGS = { "Downed", "Knocked", "KnockedOut", "KO", "Ragdoll", "Incapacitated", "Crawling", "Dead" }
-
-local function isDowned(char, hum, root, health)
-	if health <= Aim.downedHP then return true end
-
-	for _, n in ipairs(DOWNED_FLAGS) do
-		if char:GetAttribute(n) == true or (hum and hum:GetAttribute(n) == true) then return true end
-		local v = char:FindFirstChild(n)
-		if v and v:IsA("BoolValue") and v.Value then return true end
-	end
-
-	if hum then
-		if hum.PlatformStand then return true end
-		local st = hum:GetState()
-		if st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll
-			or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.GettingUp then
-			return true
-		end
-		-- тело горизонтально (только для стандартного корня, у кастомных моделей ось может быть любой)
-		if char:FindFirstChild("HumanoidRootPart") and root.CFrame.UpVector.Y < 0.45 then return true end
-	end
-
-	return false
-end
-
--- Собственное состояние аима: камера Roblox каждый кадр перезаписывает CFrame,
--- поэтому поворот храним сами и накладываем поверх камеры после её скрипта.
-local aimState = { rot = nil, prevGoal = nil, lockPlr = nil, offset = nil }
-
-local function resetAimState()
-	aimState.rot = nil
-	aimState.prevGoal = nil
-	aimState.lockPlr = nil
-	aimState.offset = nil
-end
-
--- Проверка одного игрока как цели. Возвращает позицию точки, дистанцию, расстояние до центра и корень.
-local function evalTarget(plr, camera, camPos, center, myChar, wantHead, fovMul)
-	local char = plr.Character
-	if plr == player or not char then return end
-	if Aim.teamCheck and plr.Team ~= nil and plr.Team == player.Team then return end
-
-	local rig = getRig(char)
-	local root = rig.root
-	if not root then return end
-
-	local health = getHealth(char, rig)
-	if health <= 0 then return end
-	if Aim.skipDowned and isDowned(char, rig.hum, root, health) then return end
-
-	local pos = getAimPosition(char, rig, wantHead)
-	if not pos then return end
-
-	local dist = (pos - camPos).Magnitude
-	if dist > Aim.maxDistance then return end
-
-	local sp, onScreen = camera:WorldToViewportPoint(pos)
-	if not onScreen then return end
-
-	local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-	if d > Aim.fov * fovMul then return end
-
-	if Aim.wallCheck then
-		rayParams.FilterDescendantsInstances = { myChar, char }
-		if workspace:Raycast(camPos, pos - camPos, rayParams) then return end
-	end
-
-	return pos, dist, d, root
-end
-
--- Сглаживаем только смещение точки относительно корня (убирает дрожь головы от анимаций),
--- сам корень отслеживается без задержки. Плюс упреждение по скорости цели.
-local function finalizeTarget(plr, pos, root, dt)
-	local off = pos - root.Position
-	if aimState.lockPlr == plr and aimState.offset then
-		off = aimState.offset:Lerp(off, 1 - math.exp(-15 * dt))
-	end
-	aimState.lockPlr = plr
-	aimState.offset = off
-
-	local result = root.Position + off
-	if Aim.prediction > 0 then
-		result += root.AssemblyLinearVelocity * (Aim.prediction / 1000)
-	end
-	return result
-end
-
-local function getAimTarget(camera, dt)
-	local vs = camera.ViewportSize
-	local center = Vector2.new(vs.X / 2, vs.Y / 2)
-	local camPos = camera.CFrame.Position
-	local myChar = player.Character
-	local wantHead = Aim.part == "Head"
-
-	-- пока зажата кнопка, держимся за текущую цель (не прыгаем между игроками)
-	local locked = aimState.lockPlr
-	if locked then
-		local pos, _, _, root = evalTarget(locked, camera, camPos, center, myChar, wantHead, 1.4)
-		if pos then
-			return finalizeTarget(locked, pos, root, dt)
-		end
-		resetAimState()
-	end
-
-	local bestPlr, bestPos, bestRoot, bestScore = nil, nil, nil, math.huge
-	for _, plr in ipairs(Players:GetPlayers()) do
-		local pos, dist, d, root = evalTarget(plr, camera, camPos, center, myChar, wantHead, 1)
-		if pos then
-			local score = Aim.closestFirst and dist or d
-			if score < bestScore then
-				bestScore, bestPlr, bestPos, bestRoot = score, plr, pos, root
-			end
-		end
-	end
-
-	if not bestPlr then return nil end
-	aimState.offset = nil
-	aimState.prevGoal = nil
-	return finalizeTarget(bestPlr, bestPos, bestRoot, dt)
-end
-
-local function updateAim(dt)
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-
-	local st = aimState
-	local cf = camera.CFrame -- то, что выставил скрипт камеры Roblox в этом кадре
-	local holding = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-	local target = holding and getAimTarget(camera, dt) or nil
-
-	if not target then
-		st.lockPlr, st.prevGoal, st.offset = nil, nil, nil
-		if st.rot then
-			-- плавно возвращаем камеру к обычному управлению, без рывка
-			st.rot = st.rot:Lerp(cf.Rotation, 1 - math.exp(-20 * dt))
-			if st.rot.LookVector:Dot(cf.LookVector) > 0.99999 then
-				st.rot = nil
-			else
-				camera.CFrame = CFrame.new(cf.Position) * st.rot
-			end
-		end
-		return
-	end
-
-	if not st.rot then
-		st.rot = cf.Rotation
-	end
-
-	local goal = CFrame.lookAt(cf.Position, target).Rotation
-
-	-- цель сдвинулась -> сдвигаем и прицел на то же, чтобы движущаяся цель не "убегала" от прицела
-	if st.prevGoal then
-		st.rot = (goal * st.prevGoal:Inverse()) * st.rot
-	end
-	st.prevGoal = goal
-
-	-- speed повышает скорость, smooth её гасит; экспонента не зависит от FPS
-	local rate = (Aim.speed * 0.5) / (1 + Aim.smooth / 10)
-	local alpha = 1 - math.exp(-rate * dt)
-
-	st.rot = st.rot:Lerp(goal, alpha)
-	st.rot = CFrame.lookAt(Vector3.zero, st.rot.LookVector) -- защита от накопления погрешности
-
-	camera.CFrame = CFrame.new(cf.Position) * st.rot
-end
-
-local function refreshAimCircle()
-	local show = Aim.enabled and Aim.showCircle
-	if show then
-		aimCircle.Visible = true
-	end
-	tween(aimStroke, 0.25, { Transparency = show and 0.35 or 1 })
-	for _, ch in ipairs(aimCircle:GetChildren()) do
-		if ch:IsA("Frame") then
-			tween(ch, 0.25, { BackgroundTransparency = show and 0.2 or 1 })
-		end
-	end
-	if not show then
-		task.delay(0.3, function()
-			if not (Aim.enabled and Aim.showCircle) then
-				aimCircle.Visible = false
-			end
-		end)
-	end
-end
-
-function Aim.set(state)
-	if Aim.enabled == state then return end
-	Aim.enabled = state
-	if state then
-		RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Last.Value - 2, updateAim)
-	else
-		RunService:UnbindFromRenderStep(AIM_STEP)
-		resetAimState()
-	end
-	refreshAimCircle()
-end
-
-function Aim.setShowCircle(v)
-	Aim.showCircle = v
-	refreshAimCircle()
-end
-
-function Aim.setFov(r)
-	Aim.fov = r
-	aimCircle.Size = UDim2.fromOffset(r * 2, r * 2)
-end
-
-onCleanup(function()
-	pcall(function()
-		RunService:UnbindFromRenderStep(AIM_STEP)
-	end)
-end)
-
-----------------------------------------------------------------
--- Стрелки на игроков: вращаются вокруг круга аима
+-- Стрелки на игроков (прозрачный круг в центре экрана)
 ----------------------------------------------------------------
 local Radar = {
 	enabled = false,
-	gap = 28,            -- расстояние от края круга аима до стрелок (px)
+	radius = 120,
 	maxDistance = 1000,
 	showDistance = true,
 }
 
 local RADAR_STEP = "OnyxRadar"
-local LABEL_OFFSET = 26
+local LABEL_OFFSET = 26 -- насколько подпись дистанции смещена внутрь круга
 
--- Невидимый контейнер в центре экрана, стрелки лежат вокруг круга аима
-local radarFrame = new("Frame", {
-	Name = "Radar",
-	Size = UDim2.fromOffset(0, 0),
+local ringStroke = stroke(C.white, 1.5, 1)
+local centerDot = new("Frame", {
+	Size = UDim2.fromOffset(4, 4),
 	Position = UDim2.fromScale(0.5, 0.5),
 	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = C.white,
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+}, { new("UICorner", { CornerRadius = UDim.new(0.5, 0) }) })
+
+local radarFrame = new("Frame", {
+	Name = "Radar",
+	Size = UDim2.fromOffset(Radar.radius * 2, Radar.radius * 2),
+	Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = C.black,
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
-	ZIndex = 0,
+	ZIndex = 0, -- под меню
 	Parent = gui,
+}, {
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
+	ringStroke,
+	centerDot,
 })
+local radarScale = new("UIScale", { Scale = 0.7, Parent = radarFrame })
 
+-- [Player] = { holder, arrow, dist, root, hum, кэш последних значений... }
 local arrows = {}
 
 local function createArrow(plr)
@@ -1040,9 +629,11 @@ local function createArrow(plr)
 
 	local data = { holder = holder, arrow = arrow, dist = dist, visible = false, conns = {} }
 
+	-- корень и хуманоид кэшируем и сбрасываем только при смене персонажа
 	local function resetCharacter()
 		data.root = nil
 		data.hum = nil
+		data.alive = nil
 	end
 	data.conns[1] = plr.CharacterAdded:Connect(resetCharacter)
 	data.conns[2] = plr.CharacterRemoving:Connect(resetCharacter)
@@ -1060,15 +651,25 @@ local function removeArrow(plr)
 	arrows[plr] = nil
 end
 
-local function updateRadar()
+-- Тяжёлые вещи (смена текста, прозрачность, проверка здоровья) обновляем 10 раз/сек,
+-- а не каждый кадр: смена Text заставляет движок заново раскладывать текст.
+local SLOW_INTERVAL = 0.1
+local slowTimer = SLOW_INTERVAL
+
+local function updateRadar(dt)
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 
+	slowTimer = slowTimer + dt
+	local slow = slowTimer >= SLOW_INTERVAL
+	if slow then slowTimer = 0 end
+
+	-- Горизонтальное "вперёд" камеры считаем один раз за кадр
 	local cf = camera.CFrame
 	local look = cf.LookVector
 	local fx, fz = look.X, look.Z
 	local mag = math.sqrt(fx * fx + fz * fz)
-	if mag < 1e-3 then
+	if mag < 1e-3 then -- камера смотрит строго вниз/вверх
 		local up = cf.UpVector
 		fx, fz = up.X, up.Z
 		mag = math.sqrt(fx * fx + fz * fz)
@@ -1080,21 +681,31 @@ local function updateRadar()
 	local origin = myRoot and myRoot.Position or cf.Position
 	local ox, oy, oz = origin.X, origin.Y, origin.Z
 
-	local R = Aim.fov + Radar.gap -- вокруг круга аима
+	local R = Radar.radius
 	local maxD = Radar.maxDistance
 	local maxSq = maxD * maxD
 	local showDist = Radar.showDistance
 
 	for plr, data in pairs(arrows) do
-		local pchar = plr.Character
-		local rig = pchar and getRig(pchar)
-		local root = rig and rig.root
-		local visible = false
+		local root = data.root
+		if not root then
+			local pchar = plr.Character
+			root = pchar and pchar:FindFirstChild("HumanoidRootPart")
+			data.root = root
+			data.hum = pchar and pchar:FindFirstChildOfClass("Humanoid")
+		end
 
-		if root and getHealth(pchar, rig) > 0 then
+		local visible = false
+		local hum = data.hum
+
+		if root and hum and (slow or data.alive == nil) then
+			data.alive = hum.Health > 0
+		end
+
+		if root and data.alive then
 			local pos = root.Position
 			local dx, dy, dz = pos.X - ox, pos.Y - oy, pos.Z - oz
-			local sq = dx * dx + dy * dy + dz * dz
+			local sq = dx * dx + dy * dy + dz * dz -- сравниваем квадраты: без sqrt для дальних
 
 			if sq <= maxSq then
 				local right = dz * fx - dx * fz
@@ -1103,8 +714,9 @@ local function updateRadar()
 
 				if hmag > 0.01 then
 					visible = true
-					local ux, uy = right / hmag, -forward / hmag
+					local ux, uy = right / hmag, -forward / hmag -- направление на экране (вперёд = вверх)
 
+					-- Пишем свойства только если значение реально изменилось
 					local px, py = math.floor(ux * R + 0.5), math.floor(uy * R + 0.5)
 					if px ~= data.x or py ~= data.y then
 						data.x, data.y = px, py
@@ -1121,19 +733,21 @@ local function updateRadar()
 						data.arrow.Rotation = rot
 					end
 
-					local dist = math.sqrt(sq)
-					local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02
-					if alpha ~= data.alpha then
-						data.alpha = alpha
-						data.arrow.TextTransparency = alpha
-						data.dist.TextTransparency = alpha
-					end
+					if slow or data.alpha == nil then
+						local dist = math.sqrt(sq)
+						local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02 -- шаг 0.02, максимум 0.6
+						if alpha ~= data.alpha then
+							data.alpha = alpha
+							data.arrow.TextTransparency = alpha
+							data.dist.TextTransparency = alpha
+						end
 
-					if showDist then
-						local d = math.floor(dist + 0.5)
-						if d ~= data.d then
-							data.d = d
-							data.dist.Text = d .. "m"
+						if showDist then
+							local d = math.floor(dist + 0.5)
+							if d ~= data.d then
+								data.d = d
+								data.dist.Text = d .. "m"
+							end
 						end
 					end
 				end
@@ -1147,20 +761,49 @@ local function updateRadar()
 	end
 end
 
+local radarToken = 0
+
 function Radar.set(state)
 	if Radar.enabled == state then return end
 	Radar.enabled = state
+	radarToken = radarToken + 1
+	local token = radarToken
 
 	if state then
 		for _, data in pairs(arrows) do
-			data.alpha = nil
+			data.alpha = nil -- после fade-out прозрачность надо выставить заново
+			data.d = nil
 		end
+		slowTimer = SLOW_INTERVAL -- первый кадр сразу "медленный": всё выставится без задержки
 		radarFrame.Visible = true
-		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Last.Value - 1, updateRadar)
+		radarScale.Scale = 0.7
+		tween(radarScale, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
+		tween(radarFrame, 0.4, { BackgroundTransparency = 0.85 })
+		tween(ringStroke, 0.4, { Transparency = 0.45 })
+		tween(centerDot, 0.4, { BackgroundTransparency = 0.2 })
+		-- сразу после камеры, чтобы стрелки не отставали на кадр
+		RunService:BindToRenderStep(RADAR_STEP, Enum.RenderPriority.Camera.Value + 1, updateRadar)
 	else
-		RunService:UnbindFromRenderStep(RADAR_STEP)
-		radarFrame.Visible = false
+		RunService:UnbindFromRenderStep(RADAR_STEP) -- пока выключено, ничего не считается
+		tween(radarScale, 0.35, { Scale = 0.7 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		tween(radarFrame, 0.3, { BackgroundTransparency = 1 })
+		tween(ringStroke, 0.3, { Transparency = 1 })
+		tween(centerDot, 0.3, { BackgroundTransparency = 1 })
+		for _, data in pairs(arrows) do
+			tween(data.arrow, 0.3, { TextTransparency = 1 })
+			tween(data.dist, 0.3, { TextTransparency = 1 })
+		end
+		task.delay(0.4, function()
+			if radarToken == token then
+				radarFrame.Visible = false
+			end
+		end)
 	end
+end
+
+function Radar.setRadius(r)
+	Radar.radius = r
+	radarFrame.Size = UDim2.fromOffset(r * 2, r * 2)
 end
 
 function Radar.setShowDistance(v)
@@ -1188,531 +831,25 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
--- ESP: квадрат, скелет, HP и дистанция (видно сквозь стены)
--- Рисуется через GUI поверх экрана, поэтому стены его не скрывают.
-----------------------------------------------------------------
-local ESP = {
-	enabled = false,
-	box = true,
-	skeleton = true,
-	healthBar = true,
-	healthText = true,
-	distance = true,
-	teamCheck = false,
-	maxDistance = 1500,
-	thickness = 2,
-	boxColor = Color3.fromRGB(255, 255, 255),
-	skelColor = Color3.fromRGB(0, 220, 255),
-}
-
-local ESP_STEP = "OnyxESP"
-
-local BONES_R15 = {
-	{ "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
-	{ "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
-	{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
-	{ "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
-	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
-}
-local BONES_R6 = {
-	{ "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
-	{ "Torso", "Left Leg" }, { "Torso", "Right Leg" },
-}
-local MAX_BONES = #BONES_R15
-
-local espRoot = new("Frame", {
-	Name = "ESP",
-	Size = UDim2.fromScale(1, 1),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Visible = false,
-	ZIndex = 0, -- под меню
-	Parent = gui,
-})
-
--- Линия между двумя точками экрана (тонкий повёрнутый Frame)
-local function setLine(f, a, b, thick, color)
-	local dx, dy = b.X - a.X, b.Y - a.Y
-	f.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), thick)
-	f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
-	f.Rotation = math.deg(math.atan2(dy, dx))
-	f.BackgroundColor3 = color
-	f.Visible = true
-end
-
-local function newLine(parent)
-	return new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = C.white,
-		BorderSizePixel = 0,
-		Visible = false,
-		Parent = parent,
-	})
-end
-
-local espData = {}
-
-local function createESP(plr)
-	if plr == player or espData[plr] then return end
-
-	local holder = new("Frame", {
-		Name = plr.Name,
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Visible = false,
-		Parent = espRoot,
-	})
-
-	local boxStroke = stroke(ESP.boxColor, 1.5, 0)
-	local box = new("Frame", {
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Parent = holder,
-	}, { boxStroke })
-
-	local hpBg = new("Frame", {
-		BackgroundColor3 = C.black,
-		BackgroundTransparency = 0.35,
-		BorderSizePixel = 0,
-		Parent = holder,
-	})
-	local hpFill = new("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		BackgroundColor3 = Color3.fromRGB(70, 255, 100),
-		BorderSizePixel = 0,
-		Parent = hpBg,
-	})
-
-	local function text(size)
-		return label({
-			Text = "",
-			Font = Enum.Font.GothamBold,
-			TextSize = size,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			TextStrokeTransparency = 0.4,
-			AnchorPoint = Vector2.new(0.5, 0),
-			Size = UDim2.fromOffset(80, 14),
-			Parent = holder,
-		})
-	end
-	local hpText = text(12)
-	local distText = text(12)
-	distText.TextColor3 = C.white
-
-	local lines = {}
-	for i = 1, MAX_BONES do
-		lines[i] = newLine(holder)
-	end
-
-	local data = {
-		holder = holder, box = box, boxStroke = boxStroke,
-		hpBg = hpBg, hpFill = hpFill, hpText = hpText, distText = distText,
-		lines = lines, parts = {}, char = nil, conns = {},
-	}
-	data.conns[1] = plr.CharacterAdded:Connect(function()
-		data.parts = {}
-		data.motors = nil
-		data.H = nil
-	end)
-	data.conns[2] = plr.CharacterRemoving:Connect(function()
-		data.parts = {}
-		data.motors = nil
-		data.H = nil
-	end)
-	espData[plr] = data
-end
-
-local function removeESP(plr)
-	local data = espData[plr]
-	if not data then return end
-	for _, c in ipairs(data.conns) do
-		c:Disconnect()
-	end
-	data.holder:Destroy()
-	espData[plr] = nil
-end
-
-local function getPart(data, char, name)
-	local p = data.parts[name]
-	if p and p.Parent == char then return p end
-	p = char:FindFirstChild(name)
-	data.parts[name] = p
-	return p
-end
-
-local function getLine(d, i)
-	local line = d.lines[i]
-	if not line then
-		line = newLine(d.holder)
-		d.lines[i] = line
-	end
-	return line
-end
-
--- Скелет для нестандартных моделей: берём суставы Motor6D (кости любого рига)
-local function buildMotors(char)
-	local list = {}
-	for _, m in ipairs(char:GetDescendants()) do
-		if #list >= 40 then break end
-		if m:IsA("Motor6D") then
-			local a, b = m.Part0, m.Part1
-			if a and b and a ~= b and a.Name ~= "HumanoidRootPart"
-				and validPart(a) and validPart(b)
-				and a:IsDescendantOf(char) and b:IsDescendantOf(char) then
-				list[#list + 1] = { a, b }
-			end
-		end
-	end
-	return list
-end
-
-local function drawSkeleton(d, char, camera, rig, thick)
-	local n = 0
-
-	local function seg(pa, pb)
-		if not (pa and pb) then return end
-		local a = camera:WorldToViewportPoint(pa.Position)
-		local b = camera:WorldToViewportPoint(pb.Position)
-		if a.Z > 0 and b.Z > 0 then
-			n += 1
-			setLine(getLine(d, n), a, b, thick, ESP.skelColor)
-		end
-	end
-
-	if ESP.skeleton then
-		local head = char:FindFirstChild("Head")
-		if head and char:FindFirstChild("UpperTorso") then
-			for _, bn in ipairs(BONES_R15) do
-				seg(getPart(d, char, bn[1]), getPart(d, char, bn[2]))
-			end
-		elseif head and char:FindFirstChild("Torso") then
-			for _, bn in ipairs(BONES_R6) do
-				seg(getPart(d, char, bn[1]), getPart(d, char, bn[2]))
-			end
-		else
-			local now = os.clock()
-			if not d.motors or (#d.motors == 0 and now - (d.motorTry or 0) > 2) then
-				d.motors = buildMotors(char)
-				d.motorTry = now
-			end
-			for _, m in ipairs(d.motors) do
-				if m[1].Parent and m[2].Parent then
-					seg(m[1], m[2])
-				end
-			end
-			if n == 0 then
-				seg(rig.head, rig.root)
-			end
-		end
-	end
-
-	for i = n + 1, #d.lines do
-		if d.lines[i].Visible then
-			d.lines[i].Visible = false
-		end
-	end
-end
-
-local function updateESP(dt)
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-
-	local myChar = player.Character
-	local myRoot = myChar and getRig(myChar).root
-	local origin = myRoot and myRoot.Position or camera.CFrame.Position
-	local thick = ESP.thickness
-
-	for plr, d in pairs(espData) do
-		local show = false
-		local char = plr.Character
-
-		if char and not (ESP.teamCheck and plr.Team ~= nil and plr.Team == player.Team) then
-			local rig = getRig(char)
-			local hum, root = rig.hum, rig.root
-
-			if root then
-				local health, maxHealth = getHealth(char, rig)
-				local dist = (root.Position - origin).Magnitude
-
-				if health > 0 and dist <= ESP.maxDistance then
-					local topPos, botPos
-					local rp = root.Position
-					if rig.standard then
-						-- R6/R15: высота считается от корня, а не от головы -> не дёргается при беге и анимациях
-						local scale = root.Size.Y / 2
-						local down = hum.RigType == Enum.HumanoidRigType.R6 and 3 * scale
-							or (hum.HipHeight + scale)
-						topPos = rp + Vector3.new(0, 2.6 * scale, 0)
-						botPos = rp - Vector3.new(0, down, 0)
-					elseif char:IsA("Model") then
-						-- реалистичные модели: габариты плавно усредняются, поэтому махи руками/ногами не дёргают рамку
-						local cf, size = char:GetBoundingBox()
-						local off = cf.Position.Y - rp.Y
-						if not d.H then
-							d.H, d.off = size.Y, off
-						else
-							local k = 1 - math.exp(-6 * dt)
-							d.H += (size.Y - d.H) * k
-							d.off += (off - d.off) * k
-						end
-						local cy = rp.Y + d.off
-						topPos = Vector3.new(rp.X, cy + d.H / 2, rp.Z)
-						botPos = Vector3.new(rp.X, cy - d.H / 2, rp.Z)
-					end
-
-					if topPos then
-						local top = camera:WorldToViewportPoint(topPos)
-						local bot = camera:WorldToViewportPoint(botPos)
-
-						if top.Z > 0 and bot.Z > 0 then
-							local h = bot.Y - top.Y
-							if h > 2 then
-								show = true
-								local w = h * 0.55
-								local cx = (top.X + bot.X) / 2
-								local x0, y0 = cx - w / 2, top.Y
-
-								-- квадрат
-								d.box.Visible = ESP.box
-								if ESP.box then
-									d.box.Position = UDim2.fromOffset(x0, y0)
-									d.box.Size = UDim2.fromOffset(w, h)
-									d.boxStroke.Color = ESP.boxColor
-									d.boxStroke.Thickness = thick
-								end
-
-								-- HP: полоса слева + число сверху
-								local ratio = math.clamp(health / math.max(maxHealth, 1), 0, 1)
-								local hpColor = Color3.fromHSV(ratio * 0.33, 1, 1)
-
-								d.hpBg.Visible = ESP.healthBar
-								if ESP.healthBar then
-									d.hpBg.Position = UDim2.fromOffset(x0 - 7, y0)
-									d.hpBg.Size = UDim2.fromOffset(4, h)
-									d.hpFill.Size = UDim2.fromScale(1, ratio)
-									d.hpFill.BackgroundColor3 = hpColor
-								end
-
-								d.hpText.Visible = ESP.healthText
-								if ESP.healthText then
-									d.hpText.Position = UDim2.fromOffset(cx, y0 - 16)
-									d.hpText.Text = math.floor(health + 0.5) .. " HP"
-									d.hpText.TextColor3 = hpColor
-								end
-
-								-- дистанция: под квадратом
-								d.distText.Visible = ESP.distance
-								if ESP.distance then
-									d.distText.Position = UDim2.fromOffset(cx, y0 + h + 2)
-									d.distText.Text = math.floor(dist + 0.5) .. "m"
-								end
-
-								drawSkeleton(d, char, camera, rig, thick)
-							end
-						end
-					end
-				end
-			end
-		end
-
-		if d.holder.Visible ~= show then
-			d.holder.Visible = show
-		end
-	end
-end
-
-function ESP.set(state)
-	if ESP.enabled == state then return end
-	ESP.enabled = state
-	if state then
-		espRoot.Visible = true
-		RunService:BindToRenderStep(ESP_STEP, Enum.RenderPriority.Last.Value, updateESP)
-	else
-		RunService:UnbindFromRenderStep(ESP_STEP)
-		espRoot.Visible = false
-	end
-end
-
-connect(Players.PlayerAdded, createESP)
-connect(Players.PlayerRemoving, removeESP)
-for _, plr in ipairs(Players:GetPlayers()) do
-	createESP(plr)
-end
-
-onCleanup(function()
-	pcall(function()
-		RunService:UnbindFromRenderStep(ESP_STEP)
-	end)
-	for _, data in pairs(espData) do
-		for _, c in ipairs(data.conns) do
-			c:Disconnect()
-		end
-	end
-end)
-
-----------------------------------------------------------------
 -- Содержимое вкладок (меняй под себя)
 ----------------------------------------------------------------
 local mainPage = createTab("Main", 1)
 addLabel(mainPage, "GENERAL")
 addToggle(mainPage, "Enable Feature", false, function(v) print("Enable Feature:", v) end)
 addToggle(mainPage, "Auto Mode", true, function(v) print("Auto Mode:", v) end)
-addSlider(mainPage, "Speed", 0, 100, 50, function(v) print("Speed:", v) end)
+addSlider(mainPage, "Speed", 0, 100, 50, function(v)
+	-- Не печатай тут на каждое значение: print при перетаскивании слайдера сильно спамит вывод
+end)
 addButton(mainPage, "Run Action", function() print("Action!") end)
 
 local visualPage = createTab("Visual", 2)
-
--- Живое превью: показывает, как ESP выглядит с текущими настройками
-local preview = new("Frame", {
-	Size = UDim2.new(1, -6, 0, 200),
-	BackgroundColor3 = C.panel,
-	Parent = visualPage,
-}, { corner(8), stroke(C.stroke, 1) })
-
-label({
-	Text = "PREVIEW",
-	Font = Enum.Font.GothamBold,
-	TextSize = 11,
-	TextColor3 = C.gray,
-	Position = UDim2.fromOffset(12, 8),
-	Size = UDim2.fromOffset(100, 14),
-	Parent = preview,
-})
-
-local fig = new("Frame", {
-	Size = UDim2.fromOffset(70, 120),
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 6),
-	BackgroundTransparency = 1,
-	Parent = preview,
-})
-
-local pvBoxStroke = stroke(ESP.boxColor, ESP.thickness, 0)
-local pvBox = new("Frame", {
-	Size = UDim2.fromScale(1, 1),
-	BackgroundTransparency = 1,
-	Parent = fig,
-}, { pvBoxStroke })
-
-local pvHpBg = new("Frame", {
-	Size = UDim2.fromOffset(4, 120),
-	Position = UDim2.fromOffset(-7, 0),
-	BackgroundColor3 = C.black,
-	BackgroundTransparency = 0.35,
-	BorderSizePixel = 0,
-	Parent = fig,
-})
-new("Frame", {
-	AnchorPoint = Vector2.new(0, 1),
-	Position = UDim2.fromScale(0, 1),
-	Size = UDim2.fromScale(1, 0.7),
-	BackgroundColor3 = Color3.fromHSV(0.7 * 0.33, 1, 1),
-	BorderSizePixel = 0,
-	Parent = pvHpBg,
-})
-
-local pvHpText = label({
-	Text = "70 HP",
-	Font = Enum.Font.GothamBold,
-	TextSize = 12,
-	TextColor3 = Color3.fromHSV(0.7 * 0.33, 1, 1),
-	TextXAlignment = Enum.TextXAlignment.Center,
-	Position = UDim2.new(0, 0, 0, -18),
-	Size = UDim2.new(1, 0, 0, 14),
-	Parent = fig,
-})
-local pvDist = label({
-	Text = "42m",
-	Font = Enum.Font.GothamBold,
-	TextSize = 12,
-	TextXAlignment = Enum.TextXAlignment.Center,
-	Position = UDim2.new(0, 0, 1, 4),
-	Size = UDim2.new(1, 0, 0, 14),
-	Parent = fig,
-})
-
-local PV_POINTS = {
-	head = Vector2.new(35, 14), neck = Vector2.new(35, 28), pelvis = Vector2.new(35, 70),
-	lElbow = Vector2.new(18, 46), lHand = Vector2.new(12, 66),
-	rElbow = Vector2.new(52, 46), rHand = Vector2.new(58, 66),
-	lKnee = Vector2.new(27, 94), lFoot = Vector2.new(25, 116),
-	rKnee = Vector2.new(43, 94), rFoot = Vector2.new(45, 116),
-}
-local PV_BONES = {
-	{ "head", "neck" }, { "neck", "pelvis" },
-	{ "neck", "lElbow" }, { "lElbow", "lHand" },
-	{ "neck", "rElbow" }, { "rElbow", "rHand" },
-	{ "pelvis", "lKnee" }, { "lKnee", "lFoot" },
-	{ "pelvis", "rKnee" }, { "rKnee", "rFoot" },
-}
-local pvLines = {}
-for i = 1, #PV_BONES do
-	pvLines[i] = newLine(fig)
-end
-
-local function refreshPreview()
-	pvBox.Visible = ESP.box
-	pvBoxStroke.Color = ESP.boxColor
-	pvBoxStroke.Thickness = ESP.thickness
-	pvHpBg.Visible = ESP.healthBar
-	pvHpText.Visible = ESP.healthText
-	pvDist.Visible = ESP.distance
-	for i, bone in ipairs(PV_BONES) do
-		local line = pvLines[i]
-		if ESP.skeleton then
-			setLine(line, PV_POINTS[bone[1]], PV_POINTS[bone[2]], ESP.thickness, ESP.skelColor)
-		else
-			line.Visible = false
-		end
-	end
-end
-refreshPreview()
-
-addLabel(visualPage, "ESP (SEE THROUGH WALLS)")
-addToggle(visualPage, "Enable ESP", false, ESP.set)
-addToggle(visualPage, "Box", true, function(v) ESP.box = v refreshPreview() end)
-addToggle(visualPage, "Skeleton", true, function(v) ESP.skeleton = v refreshPreview() end)
-addToggle(visualPage, "Health Bar", true, function(v) ESP.healthBar = v refreshPreview() end)
-addToggle(visualPage, "Health Text", true, function(v) ESP.healthText = v refreshPreview() end)
-addToggle(visualPage, "Distance", true, function(v) ESP.distance = v refreshPreview() end)
-addToggle(visualPage, "Team Check", false, function(v) ESP.teamCheck = v end)
-
-addLabel(visualPage, "ESP COLORS")
-addColorPicker(visualPage, "Box Color", ESP.boxColor, function(c) ESP.boxColor = c refreshPreview() end)
-addColorPicker(visualPage, "Skeleton Color", ESP.skelColor, function(c) ESP.skelColor = c refreshPreview() end)
-
-addLabel(visualPage, "ESP SETTINGS")
-addSlider(visualPage, "Line Thickness", 1, 4, ESP.thickness, function(v) ESP.thickness = v refreshPreview() end)
-addSlider(visualPage, "ESP Distance", 100, 3000, ESP.maxDistance, function(v) ESP.maxDistance = v end)
-
-addLabel(visualPage, "PLAYER ARROWS (AROUND AIM CIRCLE)")
+addLabel(visualPage, "PLAYER ARROWS")
 addToggle(visualPage, "Player Arrows", false, Radar.set)
 addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
-addSlider(visualPage, "Arrow Gap", 5, 100, Radar.gap, function(v) Radar.gap = v end)
+addSlider(visualPage, "Circle Size", 60, 250, Radar.radius, Radar.setRadius)
 addSlider(visualPage, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
 
-local aimPage = createTab("Aim", 3)
-addLabel(aimPage, "AIM (HOLD RIGHT MOUSE)")
-addToggle(aimPage, "Enable Aim", false, Aim.set)
-addToggle(aimPage, "Show Circle", true, Aim.setShowCircle)
-addToggle(aimPage, "Wall Check", false, function(v) Aim.wallCheck = v end)
-addToggle(aimPage, "Team Check", false, function(v) Aim.teamCheck = v end)
-addToggle(aimPage, "Target Head", true, function(v)
-	Aim.part = v and "Head" or "HumanoidRootPart"
-end)
-addLabel(aimPage, "PRIORITY")
-addToggle(aimPage, "Skip Downed", true, function(v) Aim.skipDowned = v end)
-addToggle(aimPage, "Closest First", true, function(v) Aim.closestFirst = v end)
-addSlider(aimPage, "Downed HP", 0, 50, Aim.downedHP, function(v) Aim.downedHP = v end)
-addLabel(aimPage, "RANGE & SPEED")
-addSlider(aimPage, "Aim Distance", 20, 2000, Aim.maxDistance, function(v) Aim.maxDistance = v end)
-addSlider(aimPage, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
-addSlider(aimPage, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
-addSlider(aimPage, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
-addSlider(aimPage, "Prediction (ms)", 0, 300, Aim.prediction, function(v) Aim.prediction = v end)
-
-local settingsPage = createTab("Settings", 4)
+local settingsPage = createTab("Settings", 3)
 addLabel(settingsPage, "SETTINGS")
 addToggle(settingsPage, "Notifications", true, function(v) print("Notifications:", v) end)
 addButton(settingsPage, "Destroy UI", function() gui:Destroy() end)
@@ -1729,20 +866,23 @@ local function setOpen(state)
 	opened = state
 
 	if state then
-		main.Visible = true
+		window.Visible = true
 		scale.Scale = 0.85
 		main.GroupTransparency = 1
+		divider.BackgroundTransparency = 1
 		gradTween:Play()
 		tween(scale, 0.45, { Scale = 1 }, Enum.EasingStyle.Back)
 		tween(main, 0.3, { GroupTransparency = 0 })
+		tween(divider, 0.3, { BackgroundTransparency = 0 })
 		task.delay(0.45, function()
 			busy = false
 		end)
 	else
 		tween(scale, 0.3, { Scale = 0.88 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 		tween(main, 0.3, { GroupTransparency = 1 })
+		tween(divider, 0.3, { BackgroundTransparency = 1 })
 		task.delay(0.3, function()
-			main.Visible = false
+			window.Visible = false
 			gradTween:Pause() -- скрытое меню не тратит ресурсы на анимацию
 			busy = false
 		end)
@@ -1791,7 +931,7 @@ do
 
 	local function moveWindow(pos)
 		local d = pos - dragStart
-		main.Position = UDim2.new(
+		window.Position = UDim2.new(
 			startPos.X.Scale, startPos.X.Offset + d.X,
 			startPos.Y.Scale, startPos.Y.Offset + d.Y
 		)
@@ -1800,8 +940,8 @@ do
 	header.InputBegan:Connect(function(input)
 		if isPointer(input) then
 			dragStart = input.Position
-			startPos = main.Position
-			activeDrag = moveWindow
+			startPos = window.Position
+			startDrag(moveWindow)
 		end
 	end)
 end
