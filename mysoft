@@ -117,6 +117,7 @@ local RU = {
 	["Speed Hack"] = "Спидхак", ["CFrame Mode"] = "Режим CFrame (обход сброса)",
 	["Bunny Hop (hold Space)"] = "Бани-хоп (удерживай пробел)",
 	["Spinner"] = "Крутилка", ["Spin Speed"] = "Скорость вращения",
+	["Noclip (timed)"] = "Сквозь стены (на время)", ["Duration (sec)"] = "Длительность (сек)",
 }
 
 local currentLang = "en"
@@ -410,7 +411,95 @@ local function makeSwitch(parent)
 	end
 end
 
-local function addToggle(parent, text, default, callback)
+----------------------------------------------------------------
+-- Бинды: у каждой функции справа кнопка с клавишей.
+-- Клик -> нажми клавишу (Esc / Backspace — снять бинд). Нажатие клавиши переключает функцию.
+----------------------------------------------------------------
+local Binds = { items = {}, listening = nil }
+
+local KEY_SHORT = {
+	LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", LeftAlt = "LAlt",
+	RightAlt = "RAlt", Backquote = "`", Return = "Enter", CapsLock = "Caps",
+	Insert = "Ins", Delete = "Del", PageUp = "PgUp", PageDown = "PgDn",
+	Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
+	Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9",
+}
+
+local function renderBind(item)
+	local btn = item.button
+	if Binds.listening == item then
+		btn.Text = "..."
+		btn.TextColor3 = C.white
+	elseif item.key then
+		btn.Text = KEY_SHORT[item.key.Name] or item.key.Name
+		btn.TextColor3 = C.white
+	else
+		btn.Text = "—"
+		btn.TextColor3 = C.gray
+	end
+end
+
+local function makeBindButton(parent, xOffset, toggleFn)
+	local btn = new("TextButton", {
+		Text = "—",
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = C.gray,
+		AutoButtonColor = false,
+		BackgroundColor3 = C.bg,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Size = UDim2.fromOffset(56, 20),
+		Position = UDim2.new(1, xOffset, 0.5, 0),
+		Parent = parent,
+	}, { corner(5), stroke(C.stroke, 1) })
+
+	local item = { key = nil, button = btn, toggle = toggleFn }
+	Binds.items[#Binds.items + 1] = item
+
+	btn.MouseButton1Click:Connect(function()
+		local prev = Binds.listening
+		if prev == item then
+			Binds.listening = nil
+		else
+			Binds.listening = item
+		end
+		if prev then renderBind(prev) end
+		renderBind(item)
+	end)
+end
+
+connect(UserInputService.InputBegan, function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	local code = input.KeyCode
+
+	local item = Binds.listening
+	if item then
+		Binds.listening = nil
+		if code == Enum.KeyCode.Escape or code == Enum.KeyCode.Backspace then
+			item.key = nil
+		elseif code ~= Enum.KeyCode.RightShift and code ~= Enum.KeyCode.Unknown then -- RightShift занят меню
+			for _, other in ipairs(Binds.items) do
+				if other ~= item and other.key == code then
+					other.key = nil -- одна клавиша = одна функция
+					renderBind(other)
+				end
+			end
+			item.key = code
+		end
+		renderBind(item)
+		return
+	end
+
+	if processed then return end -- печатаешь в чате и т.п.
+	for _, it in ipairs(Binds.items) do
+		if it.key == code then
+			it.toggle()
+		end
+	end
+end)
+
+-- bindable = true -> справа кнопка бинда. Возвращает setState(v), чтобы переключать функцию из кода.
+local function addToggle(parent, text, default, callback, bindable)
 	local depth = depthOf(parent)
 	local state = default
 
@@ -425,18 +514,29 @@ local function addToggle(parent, text, default, callback)
 
 	tlabel({
 		Position = UDim2.fromOffset(14, 0),
-		Size = UDim2.new(1, -80, 1, 0),
+		Size = UDim2.new(1, bindable and -150 or -80, 1, 0),
 		Parent = row,
 	}, text)
 
 	local render = makeSwitch(row)
 	render(state, false)
 
-	row.MouseButton1Click:Connect(function()
-		state = not state
+	local function setState(v)
+		if v == state then return end
+		state = v
 		render(state, true)
 		callback(state)
+	end
+
+	row.MouseButton1Click:Connect(function()
+		setState(not state)
 	end)
+
+	if bindable then
+		makeBindButton(row, -64, function() setState(not state) end)
+	end
+
+	return setState
 end
 
 local function addSlider(parent, text, min, max, default, callback)
@@ -625,7 +725,7 @@ end
 -- Карточка функции: заголовок + рубильник + стрелка, справа от рубильника раскрываются настройки.
 -- callback == nil -> просто раскрывающийся раздел без рубильника.
 -- Возвращает контейнер для настроек: addToggle(card, ...), addSlider(card, ...), вложенные addFeature(card, ...).
-local function addFeature(parent, titleKey, default, callback)
+local function addFeature(parent, titleKey, default, callback, bindable)
 	local depth = depthOf(parent)
 	local bg = bgFor(depth)
 	local hasSwitch = callback ~= nil
@@ -659,7 +759,7 @@ local function addFeature(parent, titleKey, default, callback)
 	tlabel({
 		Font = Enum.Font.GothamMedium,
 		Position = UDim2.fromOffset(14, 0),
-		Size = UDim2.new(1, hasSwitch and -120 or -60, 1, 0),
+		Size = UDim2.new(1, hasSwitch and (bindable and -190 or -120) or -60, 1, 0),
 		Parent = header,
 	}, titleKey)
 
@@ -731,21 +831,29 @@ local function addFeature(parent, titleKey, default, callback)
 		setExpanded(not expanded)
 	end)
 
+	local setState
 	if hasSwitch then
 		local render = makeSwitch(header)
 		render(state, false)
-		header.MouseButton1Click:Connect(function()
-			state = not state
+		setState = function(v)
+			if v == state then return end
+			state = v
 			render(state, true)
 			callback(state)
+		end
+		header.MouseButton1Click:Connect(function()
+			setState(not state)
 		end)
+		if bindable then
+			makeBindButton(header, -100, function() setState(not state) end)
+		end
 	else
 		header.MouseButton1Click:Connect(function()
 			setExpanded(not expanded)
 		end)
 	end
 
-	return inner
+	return inner, setState
 end
 
 local HUE_SEQUENCE do
@@ -2263,6 +2371,8 @@ local Move = {
 	bhopOn = false,
 	spinOn = false,
 	spinSpeed = 1080,    -- градусов в секунду
+	noclipOn = false,
+	noclipTime = 5,      -- сколько секунд можно ходить сквозь стены
 }
 
 local moveConn
@@ -2364,6 +2474,63 @@ function Move.setSpin(v)
 	if not v then restoreRotate() end
 	refreshMove()
 end
+
+-- Сквозь стены на время: отключаем столкновения у частей персонажа, по таймеру возвращаем
+local noclipConn
+local noclipOrig = setmetatable({}, { __mode = "k" }) -- part -> исходный CanCollide
+local noclipEnd = 0
+local noclipUI -- setState рубильника в меню (выставляется при создании вкладки)
+
+local function restoreCollide()
+	for part, v in pairs(noclipOrig) do
+		if part.Parent then
+			part.CanCollide = v
+		end
+		noclipOrig[part] = nil
+	end
+end
+
+local function stepNoclip()
+	if os.clock() >= noclipEnd then
+		-- время вышло: выключаем через рубильник, чтобы он тоже переключился визуально
+		if noclipUI then noclipUI(false) else Move.setNoclip(false) end
+		return
+	end
+	local char = player.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if noclipOrig[part] == nil then
+				noclipOrig[part] = part.CanCollide
+			end
+			part.CanCollide = false
+		end
+	end
+end
+
+function Move.setNoclip(v)
+	Move.noclipOn = v
+	if v then
+		noclipEnd = os.clock() + Move.noclipTime
+		if not noclipConn then
+			noclipConn = RunService.Stepped:Connect(stepNoclip)
+		end
+	else
+		if noclipConn then
+			noclipConn:Disconnect()
+			noclipConn = nil
+		end
+		restoreCollide()
+	end
+end
+
+onCleanup(function()
+	if noclipConn then
+		noclipConn:Disconnect()
+		noclipConn = nil
+	end
+	restoreCollide()
+end)
 
 onCleanup(function()
 	if moveConn then
@@ -2525,7 +2692,7 @@ end
 
 -- ESP: один рубильник, остальное под стрелкой
 do
-	local esp = addFeature(visualPage, "ESP", false, ESP.set)
+	local esp = addFeature(visualPage, "ESP", false, ESP.set, true)
 
 	local box = addFeature(esp, "Box", ESP.box, function(v) ESP.box = v refreshPreview() end)
 	addColorPicker(box, "Box Color", ESP.boxColor, function(c) ESP.boxColor = c refreshPreview() end)
@@ -2543,7 +2710,7 @@ end
 
 -- Стрелки вокруг круга аима
 do
-	local arrowsCard = addFeature(visualPage, "Player Arrows", false, Radar.set)
+	local arrowsCard = addFeature(visualPage, "Player Arrows", false, Radar.set, true)
 	addToggle(arrowsCard, "Role Colors", Radar.roleColors, function(v) Radar.roleColors = v end)
 	addLegend(arrowsCard)
 	addToggle(arrowsCard, "Show Distance", Radar.showDistance, Radar.setShowDistance)
@@ -2553,7 +2720,7 @@ end
 
 -- Трейсеры: альтернатива стрелкам (можно включить оба сразу)
 do
-	local tracersCard = addFeature(visualPage, "Tracers", false, Tracers.set)
+	local tracersCard = addFeature(visualPage, "Tracers", false, Tracers.set, true)
 	addToggle(tracersCard, "Role Colors", Tracers.roleColors, function(v) Tracers.roleColors = v end)
 	addLegend(tracersCard)
 	addChoice(tracersCard, "Origin", {
@@ -2567,7 +2734,7 @@ end
 -- Аим
 local aimPage = createTab("Aim", 2)
 do
-	local aim = addFeature(aimPage, "Aim (hold right mouse)", false, Aim.set)
+	local aim = addFeature(aimPage, "Aim (hold right mouse)", false, Aim.set, true)
 
 	local circle = addFeature(aim, "Show Circle", Aim.showCircle, Aim.setShowCircle)
 	addSlider(circle, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
@@ -2591,14 +2758,18 @@ end
 -- Движение
 local movePage = createTab("Move", 3)
 do
-	local speedCard = addFeature(movePage, "Speed Hack", false, Move.setSpeed)
+	local speedCard = addFeature(movePage, "Speed Hack", false, Move.setSpeed, true)
 	addSlider(speedCard, "Speed", 16, 200, Move.speed, function(v) Move.speed = v end)
 	addToggle(speedCard, "CFrame Mode", Move.cframeMode, Move.setCFrameMode)
 
-	addToggle(movePage, "Bunny Hop (hold Space)", false, Move.setBhop)
+	addToggle(movePage, "Bunny Hop (hold Space)", false, Move.setBhop, true)
 
-	local spinCard = addFeature(movePage, "Spinner", false, Move.setSpin)
+	local spinCard = addFeature(movePage, "Spinner", false, Move.setSpin, true)
 	addSlider(spinCard, "Spin Speed", 100, 3600, Move.spinSpeed, function(v) Move.spinSpeed = v end)
+
+	local noclipCard, noclipSet = addFeature(movePage, "Noclip (timed)", false, Move.setNoclip, true)
+	noclipUI = noclipSet
+	addSlider(noclipCard, "Duration (sec)", 1, 30, Move.noclipTime, function(v) Move.noclipTime = v end)
 end
 
 -- Настройки
