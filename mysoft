@@ -112,6 +112,11 @@ local RU = {
 	["Speed"] = "Скорость", ["Smoothness"] = "Плавность", ["Prediction (ms)"] = "Упреждение (мс)",
 	-- настройки
 	["Language"] = "Язык", ["Destroy UI"] = "Удалить меню",
+	-- движение
+	["Move"] = "Движение",
+	["Speed Hack"] = "Спидхак", ["CFrame Mode"] = "Режим CFrame (обход сброса)",
+	["Bunny Hop (hold Space)"] = "Бани-хоп (удерживай пробел)",
+	["Spinner"] = "Крутилка", ["Spin Speed"] = "Скорость вращения",
 }
 
 local currentLang = "en"
@@ -2248,6 +2253,128 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
+-- Движение: спидхак, бани-хоп, крутилка
+-- Крутилка вращает только персонажа (HumanoidRootPart), камера и прицел не трогаются.
+----------------------------------------------------------------
+local Move = {
+	speedOn = false,
+	speed = 32,          -- целевая скорость бега
+	cframeMode = false,  -- true: двигаем персонажа через CFrame (если игра сбрасывает WalkSpeed)
+	bhopOn = false,
+	spinOn = false,
+	spinSpeed = 1080,    -- градусов в секунду
+}
+
+local moveConn
+local moveState = { hum = nil, walk = nil, rotHum = nil, rot = nil }
+
+local function restoreWalk()
+	local hum = moveState.hum
+	if hum and hum.Parent and moveState.walk then
+		hum.WalkSpeed = moveState.walk
+	end
+	moveState.walk = nil
+end
+
+local function restoreRotate()
+	local hum = moveState.rotHum
+	if hum and hum.Parent and moveState.rot ~= nil then
+		hum.AutoRotate = moveState.rot
+	end
+	moveState.rot = nil
+end
+
+local function updateMove(dt)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = hum and (hum.RootPart or char:FindFirstChild("HumanoidRootPart"))
+	if not hum or not root or hum.Health <= 0 then return end
+
+	-- спид
+	if Move.speedOn then
+		if Move.cframeMode then
+			local dir = hum.MoveDirection
+			if dir.Magnitude > 0 then
+				local extra = math.max(Move.speed - hum.WalkSpeed, 0)
+				root.CFrame = root.CFrame + dir * (extra * dt)
+			end
+		else
+			if moveState.hum ~= hum then
+				moveState.hum = hum
+				moveState.walk = nil -- новый персонаж (респавн)
+			end
+			if not moveState.walk then
+				moveState.walk = hum.WalkSpeed -- запоминаем оригинал, чтобы вернуть при выключении
+			end
+			hum.WalkSpeed = Move.speed
+		end
+	end
+
+	-- бани-хоп: пока зажат пробел и персонаж на земле — прыгаем снова
+	if Move.bhopOn
+		and UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		and not UserInputService:GetFocusedTextBox()
+		and hum.FloorMaterial ~= Enum.Material.Air
+	then
+		hum.Jump = true
+	end
+
+	-- крутилка: вертим только корень персонажа, камера остаётся как есть
+	if Move.spinOn then
+		if moveState.rotHum ~= hum then
+			moveState.rotHum = hum
+			moveState.rot = nil
+		end
+		if moveState.rot == nil then
+			moveState.rot = hum.AutoRotate
+		end
+		hum.AutoRotate = false -- иначе игра поворачивает персонажа по камере/движению
+		root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(Move.spinSpeed) * dt, 0)
+	end
+end
+
+local function refreshMove()
+	local any = Move.speedOn or Move.bhopOn or Move.spinOn
+	if any and not moveConn then
+		moveConn = RunService.Heartbeat:Connect(updateMove)
+	elseif not any and moveConn then
+		moveConn:Disconnect()
+		moveConn = nil
+	end
+end
+
+function Move.setSpeed(v)
+	Move.speedOn = v
+	if not v then restoreWalk() end
+	refreshMove()
+end
+
+function Move.setCFrameMode(v)
+	Move.cframeMode = v
+	if v then restoreWalk() end
+end
+
+function Move.setBhop(v)
+	Move.bhopOn = v
+	refreshMove()
+end
+
+function Move.setSpin(v)
+	Move.spinOn = v
+	if not v then restoreRotate() end
+	refreshMove()
+end
+
+onCleanup(function()
+	if moveConn then
+		moveConn:Disconnect()
+		moveConn = nil
+	end
+	restoreWalk()
+	restoreRotate()
+end)
+
+----------------------------------------------------------------
 -- Содержимое вкладок
 ----------------------------------------------------------------
 local visualPage = createTab("Visual", 1)
@@ -2461,8 +2588,21 @@ do
 	addSlider(aim, "Prediction (ms)", 0, 300, Aim.prediction, function(v) Aim.prediction = v end)
 end
 
+-- Движение
+local movePage = createTab("Move", 3)
+do
+	local speedCard = addFeature(movePage, "Speed Hack", false, Move.setSpeed)
+	addSlider(speedCard, "Speed", 16, 200, Move.speed, function(v) Move.speed = v end)
+	addToggle(speedCard, "CFrame Mode", Move.cframeMode, Move.setCFrameMode)
+
+	addToggle(movePage, "Bunny Hop (hold Space)", false, Move.setBhop)
+
+	local spinCard = addFeature(movePage, "Spinner", false, Move.setSpin)
+	addSlider(spinCard, "Spin Speed", 100, 3600, Move.spinSpeed, function(v) Move.spinSpeed = v end)
+end
+
 -- Настройки
-local settingsPage = createTab("Settings", 3)
+local settingsPage = createTab("Settings", 4)
 addChoice(settingsPage, "Language", {
 	{ value = "en", key = "English" },
 	{ value = "ru", key = "Русский" },
