@@ -1,4 +1,4 @@
--- ONYX UI | LocalScript (оптимизированная версия v2)
+-- ONYX UI v1.4 | LocalScript
 -- Положи в StarterPlayer > StarterPlayerScripts
 -- Открыть/закрыть меню: RightShift или кнопка "O" слева
 
@@ -78,6 +78,78 @@ local function label(props)
 	props.TextColor3 = props.TextColor3 or C.white
 	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
 	return new("TextLabel", props)
+end
+
+----------------------------------------------------------------
+-- Локализация: ключ = английский текст, русский перевод в таблице RU.
+-- Нет перевода -> показывается сам ключ. Добавить язык = ещё одна таблица + пункт выбора.
+----------------------------------------------------------------
+local LocalizationService = game:GetService("LocalizationService")
+
+local RU = {
+	-- вкладки
+	["Visual"] = "Визуал", ["Aim"] = "Аим", ["Settings"] = "Настройки",
+	-- ESP
+	["PREVIEW"] = "ПРЕДПРОСМОТР",
+	["ESP"] = "ESP (видно сквозь стены)",
+	["Box"] = "Квадрат", ["Box Color"] = "Цвет квадрата",
+	["Skeleton"] = "Скелет", ["Skeleton Color"] = "Цвет скелета",
+	["Health Bar"] = "Полоса HP", ["Health Text"] = "Число HP",
+	["Distance"] = "Дистанция", ["Team Check"] = "Проверка команды",
+	["Line Thickness"] = "Толщина линий", ["ESP Distance"] = "Дистанция ESP",
+	-- стрелки и трейсеры
+	["Player Arrows"] = "Стрелки на игроков", ["Tracers"] = "Трейсеры",
+	["Role Colors"] = "Цвета по ролям", ["Show Distance"] = "Показывать дистанцию",
+	["Arrow Gap"] = "Отступ стрелок", ["Max Distance"] = "Макс. дистанция",
+	["Origin"] = "Начало линий", ["Bottom"] = "Снизу", ["Center"] = "Центр",
+	["Civilian"] = "Гражданский", ["Criminal"] = "Преступник", ["Police"] = "Полицейский",
+	-- аим
+	["Aim (hold right mouse)"] = "Аим (удерживай ПКМ)",
+	["Show Circle"] = "Показывать круг", ["Circle Size"] = "Размер круга",
+	["Target Head"] = "Целиться в голову", ["Wall Check"] = "Проверка стен",
+	["Closest First"] = "Сначала ближайший", ["Skip Downed"] = "Пропускать лежачих",
+	["Downed HP"] = "HP «лежит»", ["Aim Distance"] = "Дистанция аима",
+	["Speed"] = "Скорость", ["Smoothness"] = "Плавность", ["Prediction (ms)"] = "Упреждение (мс)",
+	-- настройки
+	["Language"] = "Язык", ["Destroy UI"] = "Удалить меню",
+}
+
+local currentLang = "en"
+do
+	local ok, id = pcall(function()
+		return LocalizationService.RobloxLocaleId
+	end)
+	if ok and type(id) == "string" and string.sub(id, 1, 2) == "ru" then
+		currentLang = "ru" -- язык по умолчанию берём из настроек Roblox
+	end
+end
+
+local function tr(key)
+	if currentLang == "ru" then
+		return RU[key] or key
+	end
+	return key
+end
+
+local localized = {}
+
+local function bindText(inst, key, prefix)
+	prefix = prefix or ""
+	inst.Text = prefix .. tr(key)
+	localized[#localized + 1] = { inst, key, prefix }
+end
+
+local function setLanguage(lang)
+	currentLang = lang
+	for _, e in ipairs(localized) do
+		e[1].Text = e[3] .. tr(e[2])
+	end
+end
+
+local function tlabel(props, key)
+	local l = label(props)
+	bindText(l, key)
+	return l
 end
 
 local function corner(r)
@@ -207,7 +279,7 @@ label({
 })
 
 label({
-	Text = "v1.3",
+	Text = "v1.4",
 	TextSize = 12,
 	TextColor3 = C.gray,
 	Position = UDim2.fromOffset(92, 4),
@@ -283,30 +355,31 @@ local content = new("Frame", {
 ----------------------------------------------------------------
 -- Компоненты
 ----------------------------------------------------------------
-local function addToggle(parent, text, default, callback)
-	local state = default
+-- Стиль строки зависит от глубины вложенности: чётные уровни светлее, нечётные темнее.
+-- Страница = глубина 0, тело карточки = глубина карточки + 1.
+local function depthOf(parent)
+	return parent:GetAttribute("depth") or 0
+end
 
-	local row = new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		Size = UDim2.new(1, -6, 0, 40),
-		BackgroundColor3 = C.element,
-		Parent = parent,
-	}, { corner(8) })
-	hoverEffect(row, C.element, C.hover)
+local function bgFor(depth)
+	return depth % 2 == 0 and C.element or C.panel
+end
 
-	label({
-		Text = text,
-		Position = UDim2.fromOffset(14, 0),
-		Size = UDim2.new(1, -80, 1, 0),
-		Parent = row,
-	})
+local function hoverFor(depth)
+	return depth % 2 == 0 and C.hover or C.element
+end
 
+local function rowSize(depth, h)
+	return UDim2.new(1, depth == 0 and -6 or 0, 0, h)
+end
+
+-- Переключатель (рубильник). Возвращает функцию render(state, animated).
+local function makeSwitch(parent)
 	local switch = new("Frame", {
 		Size = UDim2.fromOffset(40, 20),
 		Position = UDim2.new(1, -54, 0.5, -10),
 		BackgroundColor3 = C.bg,
-		Parent = row,
+		Parent = parent,
 	}, { corner(10), stroke(C.stroke, 1) })
 
 	local knob = new("Frame", {
@@ -316,7 +389,7 @@ local function addToggle(parent, text, default, callback)
 		Parent = switch,
 	}, { corner(7) })
 
-	local function render(animated)
+	return function(state, animated)
 		local switchColor = state and C.white or C.bg
 		local knobColor = state and C.black or C.gray
 		local knobPos = UDim2.fromOffset(state and 23 or 3, 3)
@@ -330,28 +403,51 @@ local function addToggle(parent, text, default, callback)
 			knob.Position = knobPos
 		end
 	end
-	render(false)
+end
+
+local function addToggle(parent, text, default, callback)
+	local depth = depthOf(parent)
+	local state = default
+
+	local row = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = rowSize(depth, depth == 0 and 40 or 36),
+		BackgroundColor3 = bgFor(depth),
+		Parent = parent,
+	}, { corner(8) })
+	hoverEffect(row, bgFor(depth), hoverFor(depth))
+
+	tlabel({
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -80, 1, 0),
+		Parent = row,
+	}, text)
+
+	local render = makeSwitch(row)
+	render(state, false)
 
 	row.MouseButton1Click:Connect(function()
 		state = not state
-		render(true)
+		render(state, true)
 		callback(state)
 	end)
 end
 
 local function addSlider(parent, text, min, max, default, callback)
+	local depth = depthOf(parent)
+
 	local row = new("Frame", {
-		Size = UDim2.new(1, -6, 0, 56),
-		BackgroundColor3 = C.element,
+		Size = rowSize(depth, 56),
+		BackgroundColor3 = bgFor(depth),
 		Parent = parent,
 	}, { corner(8) })
 
-	label({
-		Text = text,
+	tlabel({
 		Position = UDim2.fromOffset(14, 6),
 		Size = UDim2.new(1, -80, 0, 20),
 		Parent = row,
-	})
+	}, text)
 
 	local valueLabel = label({
 		Text = tostring(default),
@@ -413,15 +509,16 @@ end
 
 local function addButton(parent, text, callback)
 	local btn = new("TextButton", {
-		Text = text,
+		Text = "",
 		Font = Enum.Font.GothamBold,
 		TextSize = 14,
 		TextColor3 = C.black,
 		AutoButtonColor = false,
-		Size = UDim2.new(1, -6, 0, 40),
+		Size = rowSize(depthOf(parent), 40),
 		BackgroundColor3 = C.white,
 		Parent = parent,
 	}, { corner(8) })
+	bindText(btn, text)
 
 	local normal, hovered = C.white, Color3.fromRGB(215, 215, 215)
 	hoverEffect(btn, normal, hovered)
@@ -441,16 +538,210 @@ local function addButton(parent, text, callback)
 end
 
 local function addLabel(parent, text)
-	label({
-		Text = text,
+	tlabel({
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
 		TextColor3 = C.gray,
 		Size = UDim2.new(1, -6, 0, 18),
 		Parent = parent,
-	})
+	}, text)
 end
 
+-- Выбор из нескольких вариантов (сегментированная кнопка).
+-- options = { { value = "...", key = "Текст/ключ перевода" }, ... }
+local function addChoice(parent, text, options, default, callback)
+	local depth = depthOf(parent)
+	local current = default
+
+	local row = new("Frame", {
+		Size = rowSize(depth, depth == 0 and 40 or 36),
+		BackgroundColor3 = bgFor(depth),
+		Parent = parent,
+	}, { corner(8) })
+
+	tlabel({
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -200, 1, 0),
+		Parent = row,
+	}, text)
+
+	local group = new("Frame", {
+		Size = UDim2.fromOffset(#options * 76 + (#options - 1) * 4, 26),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		BackgroundTransparency = 1,
+		Parent = row,
+	}, {
+		new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 4),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	local buttons = {}
+
+	local function paint(value, b, animated)
+		local on = value == current
+		local bg, fg = on and C.white or C.bg, on and C.black or C.gray
+		if animated then
+			tween(b, 0.2, { BackgroundColor3 = bg, TextColor3 = fg })
+		else
+			b.BackgroundColor3, b.TextColor3 = bg, fg
+		end
+	end
+
+	for i, opt in ipairs(options) do
+		local b = new("TextButton", {
+			Text = "",
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(76, 26),
+			BackgroundColor3 = C.bg,
+			LayoutOrder = i,
+			Parent = group,
+		}, { corner(6) })
+		bindText(b, opt.key)
+		buttons[opt.value] = b
+		paint(opt.value, b, false)
+
+		b.MouseButton1Click:Connect(function()
+			if current == opt.value then return end
+			current = opt.value
+			for value, btn in pairs(buttons) do
+				paint(value, btn, true)
+			end
+			callback(opt.value)
+		end)
+	end
+end
+
+-- Карточка функции: заголовок + рубильник + стрелка, справа от рубильника раскрываются настройки.
+-- callback == nil -> просто раскрывающийся раздел без рубильника.
+-- Возвращает контейнер для настроек: addToggle(card, ...), addSlider(card, ...), вложенные addFeature(card, ...).
+local function addFeature(parent, titleKey, default, callback)
+	local depth = depthOf(parent)
+	local bg = bgFor(depth)
+	local hasSwitch = callback ~= nil
+	local state = default == true
+	local expanded = false
+	local animating = false
+	local token = 0
+
+	local card = new("Frame", {
+		Size = rowSize(depth, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = bg,
+		Parent = parent,
+	}, { corner(8), new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+	local header = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, depth == 0 and 40 or 36),
+		LayoutOrder = 1,
+		Parent = card,
+	})
+	header.MouseEnter:Connect(function()
+		tween(card, 0.15, { BackgroundColor3 = hoverFor(depth) })
+	end)
+	header.MouseLeave:Connect(function()
+		tween(card, 0.15, { BackgroundColor3 = bg })
+	end)
+
+	tlabel({
+		Font = Enum.Font.GothamMedium,
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, hasSwitch and -120 or -60, 1, 0),
+		Parent = header,
+	}, titleKey)
+
+	local arrow = new("TextButton", {
+		Text = "›",
+		Font = Enum.Font.GothamBold,
+		TextSize = 22,
+		TextColor3 = C.gray,
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(28, 28),
+		Position = UDim2.new(1, hasSwitch and -78 or -28, 0.5, 0),
+		Parent = header,
+	})
+
+	-- body обрезает содержимое и меняет высоту (анимация раскрытия), inner — сами настройки
+	local body = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		LayoutOrder = 2,
+		Parent = card,
+	})
+
+	local inner = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = body,
+	}, {
+		new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+		new("UIPadding", {
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 8),
+		}),
+	})
+	inner:SetAttribute("depth", depth + 1)
+
+	local function measure()
+		return math.ceil(inner.AbsoluteSize.Y / scale.Scale)
+	end
+
+	local function setExpanded(v)
+		expanded = v
+		token = token + 1
+		local my = token
+		animating = true
+		tween(arrow, 0.2, { Rotation = v and 90 or 0, TextColor3 = v and C.white or C.gray })
+		local tw = tween(body, 0.25, { Size = UDim2.new(1, 0, 0, v and measure() or 0) })
+		tw.Completed:Connect(function()
+			if my ~= token then return end
+			animating = false
+			if expanded then
+				body.Size = UDim2.new(1, 0, 0, measure())
+			end
+		end)
+	end
+
+	-- Если внутри раскрылась вложенная карточка, внешняя подстраивается под новую высоту
+	inner:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if expanded and not animating then
+			body.Size = UDim2.new(1, 0, 0, measure())
+		end
+	end)
+
+	arrow.MouseButton1Click:Connect(function()
+		setExpanded(not expanded)
+	end)
+
+	if hasSwitch then
+		local render = makeSwitch(header)
+		render(state, false)
+		header.MouseButton1Click:Connect(function()
+			state = not state
+			render(state, true)
+			callback(state)
+		end)
+	else
+		header.MouseButton1Click:Connect(function()
+			setExpanded(not expanded)
+		end)
+	end
+
+	return inner
+end
 
 local HUE_SEQUENCE do
 	local keys = {}
@@ -468,18 +759,19 @@ local COLOR_PRESETS = {
 
 -- Выбор цвета: полоса оттенков (тяни мышкой) + быстрые пресеты
 local function addColorPicker(parent, text, default, callback)
+	local depth = depthOf(parent)
+
 	local row = new("Frame", {
-		Size = UDim2.new(1, -6, 0, 88),
-		BackgroundColor3 = C.element,
+		Size = rowSize(depth, 88),
+		BackgroundColor3 = bgFor(depth),
 		Parent = parent,
 	}, { corner(8) })
 
-	label({
-		Text = text,
+	tlabel({
 		Position = UDim2.fromOffset(14, 6),
 		Size = UDim2.new(1, -80, 0, 20),
 		Parent = row,
-	})
+	}, text)
 
 	local swatch = new("Frame", {
 		Size = UDim2.fromOffset(30, 16),
@@ -589,6 +881,7 @@ local function createPage(name)
 			PaddingBottom = UDim.new(0, 14),
 		}),
 	})
+	page:SetAttribute("depth", 0)
 	pages[name] = page
 	return page
 end
@@ -618,7 +911,7 @@ end
 
 local function createTab(name, order)
 	local btn = new("TextButton", {
-		Text = "   " .. name,
+		Text = "",
 		Font = Enum.Font.GothamMedium,
 		TextSize = 14,
 		TextColor3 = C.gray,
@@ -629,6 +922,8 @@ local function createTab(name, order)
 		LayoutOrder = order,
 		Parent = sidebar,
 	}, { corner(8) })
+
+	bindText(btn, name, "   ")
 
 	local bar = new("Frame", {
 		Size = UDim2.fromOffset(3, 0),
@@ -1045,6 +1340,53 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
+-- Роли игроков: цвет стрелок и трейсеров
+-- Белый — гражданский, красный — преступник, синий — полицейский.
+-- Роль определяется по названию команды (Team.Name). Если в твоей игре команды
+-- называются иначе — добавь слова (строчными буквами) в списки ниже.
+----------------------------------------------------------------
+local ROLE_COLORS = {
+	civilian = Color3.fromRGB(255, 255, 255),
+	criminal = Color3.fromRGB(255, 60, 60),
+	police = Color3.fromRGB(60, 130, 255),
+}
+
+local ROLE_WORDS = {
+	police = { "police", "cop", "swat", "sheriff", "officer", "полиц", "коп", "мент" },
+	criminal = { "criminal", "robber", "bandit", "gang", "mafia", "outlaw", "преступ", "бандит", "грабит" },
+}
+
+local roleCache = setmetatable({}, { __mode = "k" }) -- Team -> цвет (название команды разбираем один раз)
+
+local function matchesAny(name, words)
+	for _, w in ipairs(words) do
+		if string.find(name, w, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function getRoleColor(plr)
+	local team = plr.Team
+	if not team then return ROLE_COLORS.civilian end
+
+	local color = roleCache[team]
+	if not color then
+		local name = string.lower(team.Name)
+		if matchesAny(name, ROLE_WORDS.police) then
+			color = ROLE_COLORS.police
+		elseif matchesAny(name, ROLE_WORDS.criminal) then
+			color = ROLE_COLORS.criminal
+		else
+			color = ROLE_COLORS.civilian
+		end
+		roleCache[team] = color
+	end
+	return color
+end
+
+----------------------------------------------------------------
 -- Стрелки на игроков: вращаются вокруг круга аима
 ----------------------------------------------------------------
 local Radar = {
@@ -1052,6 +1394,7 @@ local Radar = {
 	gap = 28,            -- расстояние от края круга аима до стрелок (px)
 	maxDistance = 1000,
 	showDistance = true,
+	roleColors = true,   -- белый/красный/синий по роли игрока
 }
 
 local RADAR_STEP = "OnyxRadar"
@@ -1163,6 +1506,7 @@ local function updateRadar(dt)
 	local maxD = Radar.maxDistance
 	local maxSq = maxD * maxD
 	local showDist = Radar.showDistance
+	local useRole = Radar.roleColors
 
 	for plr, data in pairs(arrows) do
 		local pchar = plr.Character
@@ -1205,6 +1549,12 @@ local function updateRadar(dt)
 					end
 
 					if slow or data.alpha == nil then
+						local color = useRole and getRoleColor(plr) or ROLE_COLORS.civilian
+						if color ~= data.color then
+							data.color = color
+							data.arrow.TextColor3 = color
+						end
+
 						local dist = math.sqrt(sq)
 						local alpha = math.floor(math.min(dist / maxD, 1) * 30) * 0.02
 						if alpha ~= data.alpha then
@@ -1761,18 +2111,146 @@ onCleanup(function()
 end)
 
 ----------------------------------------------------------------
--- Содержимое вкладок (меняй под себя)
+-- Трейсеры: линии от низа (или центра) экрана к игрокам, цвет по роли
 ----------------------------------------------------------------
-local mainPage = createTab("Main", 1)
-addLabel(mainPage, "GENERAL")
-addToggle(mainPage, "Enable Feature", false, function(v) print("Enable Feature:", v) end)
-addToggle(mainPage, "Auto Mode", true, function(v) print("Auto Mode:", v) end)
-addSlider(mainPage, "Speed", 0, 100, 50, function(v)
-	-- не печатай тут на каждое значение: print при перетаскивании слайдера сильно спамит вывод
-end)
-addButton(mainPage, "Run Action", function() print("Action!") end)
+local Tracers = {
+	enabled = false,
+	roleColors = true,
+	origin = "bottom", -- "bottom" | "center"
+	thickness = 1,
+	maxDistance = 1500,
+}
 
-local visualPage = createTab("Visual", 2)
+local TRACER_STEP = "OnyxTracers"
+local TRACER_SLOW = 0.1
+local tracerSlowTimer = TRACER_SLOW
+
+local tracerRoot = new("Frame", {
+	Name = "Tracers",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 0, -- под меню
+	Parent = gui,
+})
+
+local tracerData = {}
+
+local function createTracer(plr)
+	if plr == player or tracerData[plr] then return end
+
+	local data = { line = newLineState(tracerRoot), conns = {} }
+	local function resetCharacter()
+		data.alive = nil
+	end
+	data.conns[1] = plr.CharacterAdded:Connect(resetCharacter)
+	data.conns[2] = plr.CharacterRemoving:Connect(resetCharacter)
+	tracerData[plr] = data
+end
+
+local function removeTracer(plr)
+	local data = tracerData[plr]
+	if not data then return end
+	for _, c in ipairs(data.conns) do
+		c:Disconnect()
+	end
+	data.line.f:Destroy()
+	tracerData[plr] = nil
+end
+
+local function updateTracers(dt)
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	tracerSlowTimer = tracerSlowTimer + dt
+	local slow = tracerSlowTimer >= TRACER_SLOW
+	if slow then tracerSlowTimer = 0 end
+
+	local vp = camera.ViewportSize
+	local sx = vp.X / 2
+	local sy = Tracers.origin == "center" and vp.Y / 2 or vp.Y
+
+	local myChar = player.Character
+	local myRoot = myChar and getRig(myChar).root
+	local origin = myRoot and myRoot.Position or camera.CFrame.Position
+	local ox, oy, oz = origin.X, origin.Y, origin.Z
+
+	local maxD = Tracers.maxDistance
+	local maxSq = maxD * maxD
+	local thick = Tracers.thickness
+	local useRole = Tracers.roleColors
+
+	for plr, data in pairs(tracerData) do
+		local show = false
+		local char = plr.Character
+
+		if char then
+			local rig = getRig(char)
+			local root = rig.root
+
+			if root then
+				if slow or data.alive == nil then -- здоровье и роль 10 раз/сек
+					data.alive = getHealth(char, rig) > 0
+					data.color = useRole and getRoleColor(plr) or C.white
+				end
+
+				if data.alive then
+					local rp = root.Position
+					local dx, dy, dz = rp.X - ox, rp.Y - oy, rp.Z - oz
+					if dx * dx + dy * dy + dz * dz <= maxSq then
+						local sp = camera:WorldToViewportPoint(rp)
+						if sp.Z > 0 then -- тех, кто позади камеры, не рисуем (для них есть стрелки)
+							show = true
+							drawLine(data.line, sx, sy, sp.X, sp.Y, thick, data.color)
+						end
+					end
+				end
+			end
+		end
+
+		if not show then
+			hideLine(data.line)
+		end
+	end
+end
+
+function Tracers.set(state)
+	if Tracers.enabled == state then return end
+	Tracers.enabled = state
+	if state then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			createTracer(plr)
+		end
+		tracerSlowTimer = TRACER_SLOW
+		tracerRoot.Visible = true
+		RunService:BindToRenderStep(TRACER_STEP, Enum.RenderPriority.Last.Value - 1, updateTracers)
+	else
+		RunService:UnbindFromRenderStep(TRACER_STEP)
+		tracerRoot.Visible = false
+	end
+end
+
+connect(Players.PlayerAdded, function(plr)
+	if Tracers.enabled then createTracer(plr) end
+end)
+connect(Players.PlayerRemoving, removeTracer)
+
+onCleanup(function()
+	pcall(function()
+		RunService:UnbindFromRenderStep(TRACER_STEP)
+	end)
+	for _, data in pairs(tracerData) do
+		for _, c in ipairs(data.conns) do
+			c:Disconnect()
+		end
+	end
+end)
+
+----------------------------------------------------------------
+-- Содержимое вкладок
+----------------------------------------------------------------
+local visualPage = createTab("Visual", 1)
 
 -- Живое превью: показывает, как ESP выглядит с текущими настройками
 local preview = new("Frame", {
@@ -1781,15 +2259,14 @@ local preview = new("Frame", {
 	Parent = visualPage,
 }, { corner(8), stroke(C.stroke, 1) })
 
-label({
-	Text = "PREVIEW",
+tlabel({
 	Font = Enum.Font.GothamBold,
 	TextSize = 11,
 	TextColor3 = C.gray,
 	Position = UDim2.fromOffset(12, 8),
-	Size = UDim2.fromOffset(100, 14),
+	Size = UDim2.fromOffset(160, 14),
 	Parent = preview,
-})
+}, "PREVIEW")
 
 local fig = new("Frame", {
 	Size = UDim2.fromOffset(70, 120),
@@ -1891,52 +2368,105 @@ local function refreshPreview()
 end
 drawPreview()
 
-addLabel(visualPage, "ESP (SEE THROUGH WALLS)")
-addToggle(visualPage, "Enable ESP", false, ESP.set)
-addToggle(visualPage, "Box", true, function(v) ESP.box = v refreshPreview() end)
-addToggle(visualPage, "Skeleton", true, function(v) ESP.skeleton = v refreshPreview() end)
-addToggle(visualPage, "Health Bar", true, function(v) ESP.healthBar = v refreshPreview() end)
-addToggle(visualPage, "Health Text", true, function(v) ESP.healthText = v refreshPreview() end)
-addToggle(visualPage, "Distance", true, function(v) ESP.distance = v refreshPreview() end)
-addToggle(visualPage, "Team Check", false, function(v) ESP.teamCheck = v end)
+-- Легенда ролей (цвета стрелок и трейсеров)
+local function addLegend(parent)
+	local depth = depthOf(parent)
+	local row = new("Frame", {
+		Size = rowSize(depth, 28),
+		BackgroundColor3 = bgFor(depth),
+		Parent = parent,
+	}, { corner(8) })
 
-addLabel(visualPage, "ESP COLORS")
-addColorPicker(visualPage, "Box Color", ESP.boxColor, function(c) ESP.boxColor = c refreshPreview() end)
-addColorPicker(visualPage, "Skeleton Color", ESP.skelColor, function(c) ESP.skelColor = c refreshPreview() end)
+	local items = {
+		{ "Civilian", ROLE_COLORS.civilian },
+		{ "Criminal", ROLE_COLORS.criminal },
+		{ "Police", ROLE_COLORS.police },
+	}
+	for i, item in ipairs(items) do
+		local l = label({
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextColor3 = item[2],
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Position = UDim2.fromScale((i - 1) / 3, 0),
+			Size = UDim2.fromScale(1 / 3, 1),
+			Parent = row,
+		})
+		bindText(l, item[1], "● ")
+	end
+end
 
-addLabel(visualPage, "ESP SETTINGS")
-addSlider(visualPage, "Line Thickness", 1, 4, ESP.thickness, function(v) ESP.thickness = v refreshPreview() end)
-addSlider(visualPage, "ESP Distance", 100, 3000, ESP.maxDistance, function(v) ESP.maxDistance = v end)
+-- ESP: один рубильник, остальное под стрелкой
+do
+	local esp = addFeature(visualPage, "ESP", false, ESP.set)
 
-addLabel(visualPage, "PLAYER ARROWS (AROUND AIM CIRCLE)")
-addToggle(visualPage, "Player Arrows", false, Radar.set)
-addToggle(visualPage, "Show Distance", true, Radar.setShowDistance)
-addSlider(visualPage, "Arrow Gap", 5, 100, Radar.gap, function(v) Radar.gap = v end)
-addSlider(visualPage, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
+	local box = addFeature(esp, "Box", ESP.box, function(v) ESP.box = v refreshPreview() end)
+	addColorPicker(box, "Box Color", ESP.boxColor, function(c) ESP.boxColor = c refreshPreview() end)
 
-local aimPage = createTab("Aim", 3)
-addLabel(aimPage, "AIM (HOLD RIGHT MOUSE)")
-addToggle(aimPage, "Enable Aim", false, Aim.set)
-addToggle(aimPage, "Show Circle", true, Aim.setShowCircle)
-addToggle(aimPage, "Wall Check", false, function(v) Aim.wallCheck = v end)
-addToggle(aimPage, "Team Check", false, function(v) Aim.teamCheck = v end)
-addToggle(aimPage, "Target Head", true, function(v)
-	Aim.part = v and "Head" or "HumanoidRootPart"
-end)
-addLabel(aimPage, "PRIORITY")
-addToggle(aimPage, "Skip Downed", true, function(v) Aim.skipDowned = v end)
-addToggle(aimPage, "Closest First", true, function(v) Aim.closestFirst = v end)
-addSlider(aimPage, "Downed HP", 0, 50, Aim.downedHP, function(v) Aim.downedHP = v end)
-addLabel(aimPage, "RANGE & SPEED")
-addSlider(aimPage, "Aim Distance", 20, 2000, Aim.maxDistance, function(v) Aim.maxDistance = v end)
-addSlider(aimPage, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
-addSlider(aimPage, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
-addSlider(aimPage, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
-addSlider(aimPage, "Prediction (ms)", 0, 300, Aim.prediction, function(v) Aim.prediction = v end)
+	local skeleton = addFeature(esp, "Skeleton", ESP.skeleton, function(v) ESP.skeleton = v refreshPreview() end)
+	addColorPicker(skeleton, "Skeleton Color", ESP.skelColor, function(c) ESP.skelColor = c refreshPreview() end)
 
-local settingsPage = createTab("Settings", 4)
-addLabel(settingsPage, "SETTINGS")
-addToggle(settingsPage, "Notifications", true, function(v) print("Notifications:", v) end)
+	addToggle(esp, "Health Bar", ESP.healthBar, function(v) ESP.healthBar = v refreshPreview() end)
+	addToggle(esp, "Health Text", ESP.healthText, function(v) ESP.healthText = v refreshPreview() end)
+	addToggle(esp, "Distance", ESP.distance, function(v) ESP.distance = v refreshPreview() end)
+	addToggle(esp, "Team Check", ESP.teamCheck, function(v) ESP.teamCheck = v end)
+	addSlider(esp, "Line Thickness", 1, 4, ESP.thickness, function(v) ESP.thickness = v refreshPreview() end)
+	addSlider(esp, "ESP Distance", 100, 3000, ESP.maxDistance, function(v) ESP.maxDistance = v end)
+end
+
+-- Стрелки вокруг круга аима
+do
+	local arrowsCard = addFeature(visualPage, "Player Arrows", false, Radar.set)
+	addToggle(arrowsCard, "Role Colors", Radar.roleColors, function(v) Radar.roleColors = v end)
+	addLegend(arrowsCard)
+	addToggle(arrowsCard, "Show Distance", Radar.showDistance, Radar.setShowDistance)
+	addSlider(arrowsCard, "Arrow Gap", 5, 100, Radar.gap, function(v) Radar.gap = v end)
+	addSlider(arrowsCard, "Max Distance", 100, 3000, Radar.maxDistance, function(v) Radar.maxDistance = v end)
+end
+
+-- Трейсеры: альтернатива стрелкам (можно включить оба сразу)
+do
+	local tracersCard = addFeature(visualPage, "Tracers", false, Tracers.set)
+	addToggle(tracersCard, "Role Colors", Tracers.roleColors, function(v) Tracers.roleColors = v end)
+	addLegend(tracersCard)
+	addChoice(tracersCard, "Origin", {
+		{ value = "bottom", key = "Bottom" },
+		{ value = "center", key = "Center" },
+	}, Tracers.origin, function(v) Tracers.origin = v end)
+	addSlider(tracersCard, "Line Thickness", 1, 4, Tracers.thickness, function(v) Tracers.thickness = v end)
+	addSlider(tracersCard, "Max Distance", 100, 3000, Tracers.maxDistance, function(v) Tracers.maxDistance = v end)
+end
+
+-- Аим
+local aimPage = createTab("Aim", 2)
+do
+	local aim = addFeature(aimPage, "Aim (hold right mouse)", false, Aim.set)
+
+	local circle = addFeature(aim, "Show Circle", Aim.showCircle, Aim.setShowCircle)
+	addSlider(circle, "Circle Size", 30, 400, Aim.fov, Aim.setFov)
+
+	addToggle(aim, "Target Head", Aim.part == "Head", function(v)
+		Aim.part = v and "Head" or "HumanoidRootPart"
+	end)
+	addToggle(aim, "Wall Check", Aim.wallCheck, function(v) Aim.wallCheck = v end)
+	addToggle(aim, "Team Check", Aim.teamCheck, function(v) Aim.teamCheck = v end)
+	addToggle(aim, "Closest First", Aim.closestFirst, function(v) Aim.closestFirst = v end)
+
+	local downed = addFeature(aim, "Skip Downed", Aim.skipDowned, function(v) Aim.skipDowned = v end)
+	addSlider(downed, "Downed HP", 0, 50, Aim.downedHP, function(v) Aim.downedHP = v end)
+
+	addSlider(aim, "Aim Distance", 20, 2000, Aim.maxDistance, function(v) Aim.maxDistance = v end)
+	addSlider(aim, "Speed", 1, 100, Aim.speed, function(v) Aim.speed = v end)
+	addSlider(aim, "Smoothness", 0, 95, Aim.smooth, function(v) Aim.smooth = v end)
+	addSlider(aim, "Prediction (ms)", 0, 300, Aim.prediction, function(v) Aim.prediction = v end)
+end
+
+-- Настройки
+local settingsPage = createTab("Settings", 3)
+addChoice(settingsPage, "Language", {
+	{ value = "en", key = "English" },
+	{ value = "ru", key = "Русский" },
+}, currentLang, setLanguage)
 addButton(settingsPage, "Destroy UI", function() gui:Destroy() end)
 
 ----------------------------------------------------------------
@@ -2032,5 +2562,5 @@ do
 end
 
 -- Старт
-selectTab("Main")
+selectTab("Visual")
 setOpen(true)
